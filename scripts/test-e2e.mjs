@@ -600,7 +600,14 @@ try {
     null,
     { timeout: 5000 },
   );
-  await page.click("#apply-all-go");
+  // Clicked from inside the page so the check runs in the same task: the list
+  // has to be locked before the thumbnail redraw yields for the first time, or
+  // an Adjust tapped during it gets the list drawn back over its editor.
+  const lockedDuringRedraw = await page.evaluate(() => {
+    document.getElementById("apply-all-go").click();
+    return document.getElementById("batch").inert;
+  });
+  eq(lockedDuringRedraw, true, "the list can't be tapped while its thumbnails redraw");
   await page.waitForFunction(
     () =>
       document.getElementById("batch").hidden === false &&
@@ -696,6 +703,24 @@ try {
     () => ok("an adjusted image's thumbnail follows its new crop"),
     () => bad("the adjusted image kept its old thumbnail"),
   );
+  eq(await page.evaluate(() => document.getElementById("batch").inert), false, "the list is usable again afterwards");
+
+  // Start over while a redraw is still running. The redraw used to finish by
+  // drawing the (now empty) list back on screen over the picker.
+  await page.evaluate(() => {
+    document.querySelector('#batch [data-mode="chrome"]').click();
+    document.getElementById("reset").click();
+  });
+  await sleep(1500);
+  const afterReset = await page.evaluate(() => ({
+    batch: document.getElementById("batch").hidden,
+    pick: document.getElementById("pick").hidden,
+    progress: document.getElementById("progress").hidden,
+    inert: document.getElementById("batch").inert,
+  }));
+  afterReset.batch && !afterReset.pick && afterReset.progress && !afterReset.inert
+    ? ok("Start over during a redraw stays on the picker")
+    : bad(`Start over during a redraw left: ${JSON.stringify(afterReset)}`);
 
   if (pageErrors.length) {
     bad(`page logged errors: ${pageErrors.join(" | ")}`);
