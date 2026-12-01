@@ -388,6 +388,10 @@ export function detectVoids(image, options = {}) {
 // run and loses on length instead.
 const PLATEAU_SLACK = 2;
 
+// When part of the sweep read the whole image as blank, how many of the
+// remaining runs must agree before a side is trusted. See detectVoidsAuto().
+const MIN_AGREEING = 3;
+
 function plateau(values) {
   let best = { length: 0, value: values[0] ?? 0, index: 0 };
   let i = 0;
@@ -439,17 +443,50 @@ export function detectVoidsAuto(image, options = {}) {
   // Rebuild a full result from the per-side winners, taking each side's metadata
   // from the run that produced it so the reported color matches the number.
   const base = runs[runs.length - 1];
+  const allBlank = runs.every((r) => r.blankImage);
   const result = {
     width: base.width,
     height: base.height,
     sides: {},
-    blankImage: runs.every((r) => r.blankImage),
+    blankImage: allBlank,
     auto: true,
   };
+  // A run that reads the WHOLE image as blank has measured no edge, on any
+  // side: its tolerance is too coarse to see the content, and the sides it did
+  // not eat were left nothing to scan. On a low-contrast photo (fog, a night
+  // shot, a plain wall) every tolerance from about 24 up is such a run, their
+  // identical "everything" answers made the longest plateau by construction,
+  // and the top side took the full height: a 600x800 photo cropped to 600x1,
+  // with no warning, because blankImage needs EVERY run to agree.
+  //
+  // So when some runs (not all) went blank, each side is decided by the runs
+  // that could still see content, and only if most of them, and at least
+  // MIN_AGREEING, give the same answer. Real bars do: a dim letterboxed video
+  // reads 150,150,150,150 right up to the tolerance where its picture
+  // flattens. A photo does not: fog reads 0,0,481,481 (its horizon), a wall
+  // 0,282,282 (its light switch), and those sides report nothing rather than
+  // a guess. Simply dropping the blank runs is not enough for exactly that
+  // reason — fog would crop to its 79-row horizon.
+  //
+  // An image with no blank run at all is untouched, and a genuinely blank
+  // image, where every run agrees, is still reported as one (blankImage).
+  const seeing = runs.map((r, i) => i).filter((i) => !runs[i].blankImage);
+  const someBlank = !allBlank && seeing.length < runs.length;
   for (const side of ["top", "bottom", "left", "right"]) {
-    const source = runs[chosen[side].index];
-    result[side] = source[side];
-    result.sides[side] = source.sides[side];
+    const axis = side === "top" || side === "bottom" ? base.height : base.width;
+    let index = chosen[side].index;
+    if (someBlank) {
+      const agreed = plateau(seeing.map((i) => runs[i][side]));
+      const trusted = agreed.length >= MIN_AGREEING && agreed.length * 2 > seeing.length;
+      index = trusted ? seeing[agreed.index] : -1;
+    }
+    if (index < 0) {
+      result[side] = 0;
+      result.sides[side] = sideInfo({ px: 0, ref: null, nextPx: 0 }, axis);
+    } else {
+      result[side] = runs[index][side];
+      result.sides[side] = runs[index].sides[side];
+    }
   }
   result.hasVoid = result.top + result.bottom + result.left + result.right > 0;
   result.crop = cropRect(
