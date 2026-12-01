@@ -480,8 +480,11 @@ test, so run that locally before merging anything that touches `public/app.js`.
 
 `.github/workflows/deploy.yml` deploys to Cloudflare Workers with Wrangler on
 every push to `main` (and on manual dispatch), using the `CLOUDFLARE_API_TOKEN`
-and `CLOUDFLARE_ACCOUNT_ID` Actions secrets. Changes land on `main` by squash
-merge of a pull request.
+and `CLOUDFLARE_ACCOUNT_ID` Actions secrets. It runs `npm test` first and
+deploys only if that passes. Deploys run one at a time, in merge order, so two
+quick merges can't finish out of order. Changes land on `main` by squash merge
+of a pull request, which requires the dry-run build, the unit tests and CodeQL
+to pass.
 
 **One thing no test can cover: the share sheet itself.** `navigator.share()`
 requires a real device and a real user tap, so after deploying, open the site on
