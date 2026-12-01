@@ -5,6 +5,12 @@ on:
     branches: [main]
   workflow_dispatch: {}
 
+# One deploy at a time, in merge order. Two quick merges used to run two
+# deploys side by side, and the older one could finish last and win.
+concurrency:
+  group: deploy-production
+  cancel-in-progress: false
+
 jobs:
   deploy:
     name: Deploy to Cloudflare Workers
@@ -20,6 +26,10 @@ jobs:
         with:
           node-version: 22
       - run: npm ci
+      # The PR gate already ran these, but this is the last thing between a
+      # commit and production, and it costs seconds.
+      - name: Measure-logic tests
+        run: npm test
       - uses: cloudflare/wrangler-action@v3
         with:
           apiToken: ${{ secrets.CLOUDFLARE_API_TOKEN }}

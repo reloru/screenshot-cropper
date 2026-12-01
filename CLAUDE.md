@@ -15,9 +15,11 @@ security headers (CSP `connect-src 'none'`). There is no build step.
 
 ## Deploy
 
-`.github/workflows/deploy.yml` runs `wrangler deploy` on every push to `main`
-(secrets `CLOUDFLARE_API_TOKEN`, `CLOUDFLARE_ACCOUNT_ID`). Changes reach `main`
-by squash-merging a PR after the CI checks pass.
+`.github/workflows/deploy.yml` runs `npm test`, then `wrangler deploy`, on every
+push to `main` (secrets `CLOUDFLARE_API_TOKEN`, `CLOUDFLARE_ACCOUNT_ID`), one
+deploy at a time (`concurrency: deploy-production`). Changes reach `main` by
+squash-merging a PR after the required checks pass: the dry-run build, the unit
+tests and CodeQL.
 
 ## Conventions
 
