@@ -46,8 +46,11 @@
           <span class="picker-sub">one or many — or drag them in, or paste</span>
         </label>
         <input type="file" id="file" accept="image/*" multiple class="visually-hidden" />
-        <p id="pick-error" class="error" role="alert" hidden></p>
       </section>
+
+      <!-- Outside #pick, which is hidden once anything loads: "2 of 5 couldn't
+           be read" and "couldn't re-open" arrive exactly then. -->
+      <p id="pick-error" class="error" role="alert" hidden></p>
 
       <!-- Batch progress -->
       <section id="progress" class="card" hidden>

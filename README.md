@@ -467,3 +467,18 @@ is alive, and `canvas.toBlob()` is asynchronous — awaiting it inside the click
 handler loses the activation and the share sheet silently never opens. Keep the
 encode debounced on change, and keep `share()` as the first thing the handler
 does.
+
+The flip side is that Save holds files built for an *earlier* state. Two things
+keep those from being written after the crop has changed:
+
+- Anything that changes a crop goes through `scheduleBuild()` or
+  `invalidateBuild()`, which disable Save and retire any build still running.
+  A mode switch in the batch list used to leave Save enabled through the whole
+  thumbnail redraw, writing every image with the old mode's crop.
+- Each file carries the key (crop rectangle + output type) it was built for.
+  Save checks every key synchronously and refuses to write if any is stale.
+
+Opening the editor is guarded the same way: each open takes a ticket from
+`state.openTicket`, and an open whose ticket has been superseded by the time
+its decode lands drops out. Two quick **Adjust** taps used to let the slower
+decode win and save one image's pixels under the other's name.
