@@ -293,8 +293,11 @@ main {
   opacity: 0.55;
 }
 
-.side-use {
+.side-hit {
   grid-area: use;
+}
+
+.side-use {
   width: 20px;
   height: 20px;
   accent-color: var(--accent);
@@ -637,5 +640,39 @@ main {
 @media (prefers-reduced-motion: reduce) {
   * {
     transition: none !important;
+  }
+}
+
+/* A checkbox's tap target is the label wrapped round it, so the target can
+   grow without drawing a giant checkbox. */
+.hit {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  cursor: pointer;
+}
+
+/* Touch screens: every control at least 44px, Apple's minimum tap target. The
+   phone editor had twenty controls at 20-34px. The negative margin lets a
+   checkbox's target reach into the row's padding without moving the layout.
+   Mouse and trackpad keep the compact sizes above. */
+@media (pointer: coarse) {
+  .tolerance button,
+  .linkish,
+  .batch-tune,
+  .side-px {
+    min-height: var(--tap);
+  }
+
+  .hit {
+    min-width: var(--tap);
+    min-height: var(--tap);
+    margin: -10px;
+  }
+
+  .side-name {
+    display: flex;
+    align-items: center;
+    min-height: var(--tap);
   }
 }

@@ -80,6 +80,22 @@ export function hasTransparency(imageData, rect) {
 }
 
 /**
+ * hasTransparency() for a source whose pixels are not in hand: draws just the
+ * rectangle and reads its alpha back. Used when saving a batch, where only the
+ * open image keeps its pixels.
+ */
+export function rectHasAlpha(source, rect) {
+  const canvas = document.createElement("canvas");
+  canvas.width = rect.width;
+  canvas.height = rect.height;
+  const ctx = canvas.getContext("2d", { willReadFrequently: true });
+  ctx.drawImage(source, rect.x, rect.y, rect.width, rect.height, 0, 0, rect.width, rect.height);
+  const data = ctx.getImageData(0, 0, rect.width, rect.height);
+  canvas.width = canvas.height = 0;
+  return hasTransparency(data, { x: 0, y: 0, width: rect.width, height: rect.height });
+}
+
+/**
  * Which file type to write.
  *
  * `auto` keeps the source's format, which is the honest default: cropping is a
