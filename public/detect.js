@@ -1179,3 +1179,34 @@ export function cropRect(image, sides) {
     height: height - top - bottom,
   };
 }
+
+/**
+ * Carry one image's crop over to another image, for "use this crop on all".
+ *
+ * Each side keeps the same share of its axis. For a batch off one phone — every
+ * screenshot the same size — that is the identical pixel crop, which is the
+ * point: the status bar and the nav bar sit in the same place on every one. An
+ * image of a different size gets the same proportions rather than a pixel count
+ * that might overrun it or land in the wrong place.
+ *
+ * The source is clamped first, so an overlong typed value carries over as what
+ * actually got cropped, not as the number in the box. Pass the trims that are
+ * in effect (an unticked side is 0).
+ */
+export function transferTrim(trim, from, to) {
+  const src = cropRect(from, trim);
+  const ky = to.height / from.height;
+  const kx = to.width / from.width;
+  const out = cropRect(to, {
+    top: src.y * ky,
+    bottom: (from.height - src.y - src.height) * ky,
+    left: src.x * kx,
+    right: (from.width - src.x - src.width) * kx,
+  });
+  return {
+    top: out.y,
+    bottom: to.height - out.y - out.height,
+    left: out.x,
+    right: to.width - out.x - out.width,
+  };
+}
