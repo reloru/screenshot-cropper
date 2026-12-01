@@ -19,7 +19,8 @@ That's enforced by the browser, not just promised here.
 ## How it works
 
 1. **Pick images** — one or many. Tap the picker, drag files in, or paste from
-   the clipboard.
+   the clipboard. Files dropped anywhere on the page are added, including onto
+   the list once the picker has gone.
 2. **It measures the voids** — how many pixels of blank space sit on the top,
    bottom, left, and right, as pixels, as a percentage, and with the band's
    actual color.
@@ -70,6 +71,10 @@ Images are processed one at a time and only the finished (compressed) result is
 kept in memory. Holding twenty decoded 4 MP screenshots would be ~320 MB of raw
 pixels and would kill a phone tab.
 
+Each finished file remembers the crop and format it was made for, and is only
+re-encoded when one of those changes. Unticking one image used to re-decode
+and re-encode every other image in the batch.
+
 ### Formats
 
 **Auto** (default) matches each source. That is the honest choice, not a
@@ -88,6 +93,9 @@ so name and contents can't disagree.
 
 One guard: JPEG has no alpha channel, so an image with transparent edges stays
 PNG even if you ask for JPEG, rather than silently filling those areas in.
+Transparency is checked for the crop actually being saved. It used to be
+checked once, for the detected crop, which had already removed a transparent
+border. Unticking that side with JPEG chosen then filled the border white.
 
 Clipboard copies are always PNG — it is the only bitmap type browsers reliably
 accept on write (Chrome rejects `image/jpeg` outright).
@@ -176,7 +184,10 @@ coincidence, but the solutions scatter (spread 0.30–0.59, against 0.03–0.06 
 genuine blends). Bounded to 2px, and skipped entirely when no band was found,
 since without one there is no void colour to solve against.
 
-Exact / Normal / Loose remain as manual overrides.
+Exact / Normal / Loose remain as manual overrides. Changing strictness
+re-measures the image you're editing; any other image is re-measured with the
+new setting when you open it, keeping any crop you set by hand. The
+highlighted setting is always the one the numbers came from.
 
 ### App interface
 
@@ -383,6 +394,11 @@ the black fills the *corners* as triangles — no whole row or column is ever
 blank, so there is no rectangle to trim. The app detects that shape and says so
 rather than showing four zeroes that look like a bug.
 
+A dark-mode app screenshot has flat black corners too, and used to get the same
+warning. When the interface detector finds a picture in the image, it's a
+screenshot, so the warning is skipped and the page offers to trim to the
+picture instead.
+
 ## Develop
 
 ```sh
@@ -390,7 +406,19 @@ npm install
 npm run dev        # wrangler dev on http://localhost:8787
 npm test           # unit tests for the measuring maths
 npm run deploy     # wrangler deploy
+NODE_PATH=/opt/node22/lib/node_modules node scripts/icons.mjs  # PNG icons from icon.svg
 ```
+
+The home-screen icons are PNGs rendered from `public/icon.svg`:
+`apple-touch-icon.png` (180px) and 192/512px manifest icons, the 512 also
+listed as maskable. iOS documents `apple-touch-icon` as a PNG, and WebKit bug
+256429 reports that an SVG in the manifest makes iOS ignore every icon, so the
+SVG is the browser-tab icon only. Rerun the script after editing the SVG.
+
+On touch screens (`pointer: coarse`) every control is at least 44px tall,
+Apple's minimum tap target. A checkbox's target is the label wrapped round it.
+Mouse and trackpad keep the compact sizes. Each mode, strictness and format
+group is a single Tab stop, and the arrow keys move within it.
 
 ### Measuring a real screenshot
 

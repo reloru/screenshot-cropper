@@ -21,14 +21,15 @@ import { tmpdir } from "node:os";
 import { join, dirname } from "node:path";
 import { fileURLToPath } from "node:url";
 
-import { makeImage, encodePng, decodePng } from "./png.mjs";
+import { makeImage, encodePng, decodePng, rows } from "./png.mjs";
 
 const require = createRequire(import.meta.url);
 let chromium;
+let devices;
 try {
-  ({ chromium } = require("playwright"));
+  ({ chromium, devices } = require("playwright"));
 } catch {
-  ({ chromium } = require("/opt/node22/lib/node_modules/playwright"));
+  ({ chromium, devices } = require("/opt/node22/lib/node_modules/playwright"));
 }
 
 const ROOT = join(dirname(fileURLToPath(import.meta.url)), "..");
@@ -979,6 +980,209 @@ try {
   missing.name === "photo-cropped.jpg" && missing.format === "jpg" && missing.note.includes("JPEG")
     ? ok("without a WebP encoder, Auto saves a WebP photo as JPEG and says so")
     : bad(`no WebP encoder: ${JSON.stringify(missing)}`);
+
+  // --- Low findings (audit F11-F18) ------------------------------------------
+  const setRadio = (selector) => page.evaluate((sel) => document.querySelector(sel).click(), selector);
+
+  // F11: a dark-mode app screenshot is not called a straightened photo.
+  await page.setInputFiles("#file", {
+    name: "IMG_7229.jpeg",
+    mimeType: "image/jpeg",
+    buffer: readFileSync(join(ROOT, "debug-images", "IMG_7229.jpeg")),
+  });
+  await page.waitForSelector("#work:not([hidden])", { timeout: 30_000 });
+  await setRadio('#work [data-mode="void"]');
+  await setRadio('#strictness [data-tolerance="auto"]');
+  await saveReady();
+  const darkMode = await page.evaluate(() => ({
+    warning: document.getElementById("warning").hidden ? "" : document.getElementById("warning").textContent,
+    offer: !document.getElementById("offer").hidden,
+  }));
+  !darkMode.warning.includes("straightened") && darkMode.offer
+    ? ok("a dark-mode app screenshot gets the offer to trim to its picture, not the rotated-photo warning")
+    : bad(`dark-mode screenshot: ${JSON.stringify(darkMode)}`);
+  await page.click("#reset");
+
+  // F12: the highlighted strictness is the one an opened image's numbers use.
+  // The second image's near-black bars are noisy: Exact finds nothing in them,
+  // Auto finds 100px.
+  const jitter = (x, y, amp) => {
+    let h = Math.imul(x, 0x9e3779b1) ^ Math.imul(y, 0x85ebca6b);
+    h ^= h >>> 16;
+    h = Math.imul(h, 0x7feb352d);
+    h ^= h >>> 15;
+    return ((h >>> 0) % (2 * amp + 1)) - amp;
+  };
+  const noisyBar = (x, y) => {
+    const v = 12 + jitter(x, y, 8);
+    return [v, v, v, 255];
+  };
+  const busy = (x, y) => [40 + ((x * 53 + y * 31) % 180), 30 + ((x * 17 + y * 7) % 200), 60 + ((x * 29) % 170), 255];
+  await page.setInputFiles("#file", [
+    small("clean.png", 50),
+    { name: "noisy.png", mimeType: "image/png", buffer: encodePng(rows(300, [[100, noisyBar], [300, busy], [100, noisyBar]])) },
+  ]);
+  await page.waitForSelector("#batch:not([hidden])", { timeout: 60_000 });
+  await page.click(".batch-row:nth-child(1) .batch-tune");
+  await page.waitForSelector("#work:not([hidden])");
+  await page.click('#strictness [data-tolerance="0"]');
+  await backToList();
+  await page.click(".batch-row:nth-child(2) .batch-tune");
+  await page.waitForSelector("#work:not([hidden])");
+  const opened2 = await page.evaluate(() => ({
+    selected: document.querySelector('#strictness [aria-checked="true"]').textContent,
+    top: document.getElementById("px-top").value,
+  }));
+  opened2.selected === "Exact" && opened2.top === "0"
+    ? ok("an image opened under Exact is measured with Exact (top 0 in noisy bars)")
+    : bad(`opened under Exact: ${JSON.stringify(opened2)}`);
+  await page.click('#strictness [data-tolerance="auto"]');
+  await page.click("#reset");
+
+  // F13: JPEG asked for, a transparent edge brought back into the crop: it stays PNG.
+  await page.setInputFiles("#file", {
+    name: "clear-top.png",
+    mimeType: "image/png",
+    buffer: encodePng(makeImage({ width: 300, height: 400, top: 40, band: [0, 0, 0, 0], content: [200, 40, 60, 255] })),
+  });
+  await page.waitForSelector("#work:not([hidden])");
+  await page.click('[data-format="jpeg"]');
+  await page.uncheck("#use-top");
+  await saveReady();
+  const clearNote = await page.textContent("#format-note");
+  const [clearDl] = await Promise.all([page.waitForEvent("download"), page.click("#save")]);
+  const clearPath = join(profile, `clear-${clearDl.suggestedFilename()}`);
+  await clearDl.saveAs(clearPath);
+  const clearBytes = readFileSync(clearPath);
+  const clearPng = clearBytes.subarray(0, 4).toString("hex") === "89504e47" ? decodePng(clearBytes) : null;
+  clearDl.suggestedFilename() === "clear-top-cropped.png" && clearPng?.height === 400 && clearNote.includes("transparent")
+    ? ok("JPEG with a transparent edge back in the crop saves as PNG and says why")
+    : bad(`transparent edge with JPEG: ${clearDl.suggestedFilename()} ${clearPng ? "PNG" : "not PNG"}, note "${clearNote}"`);
+  await page.click('[data-format="auto"]');
+  await page.click("#reset");
+
+  // F14 + F16: an unticked row stays dimmed after the list re-renders, and a
+  // file dropped on the list is added.
+  await page.setInputFiles("#file", [small("a.png", 20), small("b.png", 30), small("c.png", 40)]);
+  await page.waitForSelector("#batch:not([hidden])", { timeout: 60_000 });
+  await saveReady();
+  await page.click(".batch-row:nth-child(1) .batch-use");
+  await page.click(".batch-row:nth-child(2) .batch-tune");
+  await page.waitForSelector("#work:not([hidden])");
+  await backToList();
+  eq(
+    await page.evaluate(() => document.querySelector(".batch-row").classList.contains("is-excluded")),
+    true,
+    "an unticked row is still dimmed after the list re-renders",
+  );
+  await page.evaluate((bytes) => {
+    const dt = new DataTransfer();
+    dt.items.add(new File([new Uint8Array(bytes)], "dropped.png", { type: "image/png" }));
+    document.getElementById("batch-list").dispatchEvent(new DragEvent("drop", { dataTransfer: dt, bubbles: true, cancelable: true }));
+  }, [...encodePng(makeImage({ width: 200, height: 300, top: 10 }))]);
+  await page
+    .waitForFunction(() => document.querySelectorAll(".batch-row").length === 4, null, { timeout: 20_000 })
+    .then(
+      () => ok("a file dropped on the batch list is added"),
+      () => bad("a file dropped on the batch list was ignored"),
+    );
+
+  // F17 (keyboard): each radio group is one Tab stop, and arrows move within it.
+  await page.click(".batch-row:nth-child(2) .batch-tune");
+  await page.waitForSelector("#work:not([hidden])");
+  const modeNow = await page.getAttribute('#work [data-mode][aria-checked="true"]', "data-mode");
+  await page.focus(`#work [data-mode="${modeNow}"]`);
+  await page.keyboard.press("ArrowRight");
+  const keyed = await page.evaluate(() => ({
+    focused: document.activeElement.dataset.mode,
+    checked: document.querySelector('#work [data-mode][aria-checked="true"]').dataset.mode,
+    stops: [...document.querySelectorAll("#work [role=radio]")].filter((b) => b.tabIndex >= 0).length,
+  }));
+  keyed.focused !== modeNow && keyed.checked === keyed.focused && keyed.stops === 2
+    ? ok("arrow keys move within a radio group, one Tab stop per group")
+    : bad(`radio keyboard: ${JSON.stringify(keyed)} (was ${modeNow})`);
+  await setRadio(`#work [data-mode="${modeNow}"]`);
+  await page.click("#reset");
+
+  // F15: unticking one image re-encodes nothing; every other file is reused.
+  {
+    const ctx = await browser.newContext({ acceptDownloads: true });
+    await ctx.addInitScript(() => {
+      const toBlob = HTMLCanvasElement.prototype.toBlob;
+      window.__encodes = 0;
+      HTMLCanvasElement.prototype.toBlob = function (cb, type, q) {
+        if (this.width > 400) window.__encodes++;
+        return toBlob.call(this, cb, type, q);
+      };
+    });
+    const p3 = await ctx.newPage();
+    p3.on("pageerror", (e) => pageErrors.push(`[reencode] ${e}`));
+    await p3.goto(BASE + "/", { waitUntil: "load" });
+    await p3.setInputFiles(
+      "#file",
+      [0, 1, 2, 3, 4, 5].map((i) => ({
+        name: `full-${i}.png`,
+        mimeType: "image/png",
+        buffer: encodePng(makeImage({ width: 1000, height: 1600, top: 60, bottom: 90 })),
+      })),
+    );
+    await p3.waitForFunction(() => document.getElementById("save").textContent === "Save all 6", null, { timeout: 60_000 });
+    await p3.evaluate(() => (window.__encodes = 0));
+    await p3.click(".batch-row:nth-child(6) .batch-use");
+    await p3.waitForFunction(
+      () => document.getElementById("save").textContent === "Save all 5" && !document.getElementById("save").disabled,
+      null,
+      { timeout: 60_000 },
+    );
+    eq(await p3.evaluate(() => window.__encodes), 0, "unticking one image re-encodes none of the others");
+    await ctx.close();
+  }
+
+  // F17 (touch): on a phone, every control's tap target is at least 44px.
+  {
+    const ctx = await browser.newContext({ ...devices["iPhone 13"] });
+    const p4 = await ctx.newPage();
+    p4.on("pageerror", (e) => pageErrors.push(`[touch] ${e}`));
+    await p4.goto(BASE + "/", { waitUntil: "load" });
+    await p4.setInputFiles("#file", [small("t1.png", 20), small("t2.png", 30)]);
+    await p4.waitForSelector("#batch:not([hidden])", { timeout: 60_000 });
+    await p4.click(".batch-row:nth-child(1) .batch-tune");
+    await p4.waitForSelector("#work:not([hidden])");
+    const tooSmall = await p4.evaluate(() => {
+      const out = [];
+      for (const elm of document.querySelectorAll("button, input:not(.visually-hidden), .side-name")) {
+        const target = elm.closest("label.hit") || elm;
+        const r = target.getBoundingClientRect();
+        if (!r.width || !r.height) continue;
+        if (r.height < 44 || r.width < 44) {
+          if (r.height < 44) out.push(`${elm.className || elm.id || elm.tagName} ${Math.round(r.width)}x${Math.round(r.height)}`);
+        }
+      }
+      return { coarse: matchMedia("(pointer: coarse)").matches, out };
+    });
+    tooSmall.coarse && tooSmall.out.length === 0
+      ? ok("on a phone every control's tap target is at least 44px tall")
+      : bad(`small tap targets: ${JSON.stringify(tooSmall)}`);
+    await ctx.close();
+  }
+
+  // F18: the home-screen icons are opaque PNGs at the sizes they claim.
+  {
+    const icon = await fetch(BASE + "/apple-touch-icon.png");
+    const iconPng = decodePng(Buffer.from(await icon.arrayBuffer()));
+    eq(`${icon.headers.get("content-type")} ${iconPng.width}x${iconPng.height}`, "image/png 180x180", "apple-touch-icon is a 180px PNG");
+    const manifest = await (await fetch(BASE + "/manifest.webmanifest")).json();
+    const sizes = [];
+    for (const i of manifest.icons) {
+      const r = await fetch(BASE + i.src);
+      const bytes = Buffer.from(await r.arrayBuffer());
+      const d = bytes.subarray(0, 4).toString("hex") === "89504e47" ? decodePng(bytes) : { width: "?", height: "?" };
+      sizes.push(`${i.purpose}:${r.status}:${i.type}:${d.width}x${d.height}=${i.sizes}`);
+    }
+    sizes.every((x) => /:200:image\/png:(\d+)x\1=\1x\1$/.test(x)) && !JSON.stringify(manifest.icons).includes(".svg")
+      ? ok(`manifest icons are PNGs at their declared sizes (${sizes.join(", ")})`)
+      : bad(`manifest icons: ${sizes.join(", ")}`);
+  }
 
   if (pageErrors.length) {
     bad(`page logged errors: ${pageErrors.join(" | ")}`);

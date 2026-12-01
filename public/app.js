@@ -31,6 +31,7 @@ import {
   outputName,
   outputType,
   readPixels,
+  rectHasAlpha,
   releaseSource,
   sourceSize,
 } from "./pipeline.js";
@@ -275,6 +276,10 @@ async function processFile(file) {
     // cleared whenever detection is applied to this image again. A mode switch
     // leaves edited images alone; see setMode().
     edited: false,
+    // The strictness this image was measured with. Opening it under another
+    // one re-measures it, so the highlighted strictness is always the one the
+    // numbers came from.
+    tolerance: "auto",
     include: true,
     error: null,
   };
@@ -297,6 +302,7 @@ async function processFile(file) {
       chrome: detectChrome(pixels),
       both: measureBoth(pixels),
     };
+    item.tolerance = state.tolerance;
     applyDetection(item);
     item.transparent = hasTransparency(pixels, item.detection.crop);
     const rect = rectFor(item);
@@ -310,6 +316,14 @@ async function processFile(file) {
     releaseSource(source);
   }
   return item;
+}
+
+// Both of these consume the strictness setting — the void scan directly, and
+// the combined pass for its edge stage. The interface detector does not.
+function remeasure(item, pixels) {
+  item.detections.void = measureWith(pixels);
+  item.detections.both = measureBoth(pixels);
+  item.tolerance = state.tolerance;
 }
 
 function measureWith(pixels) {
@@ -371,6 +385,13 @@ async function openEditor(index) {
 
   // Only now is this the image being edited — after its pixels are in hand.
   state.editing = index;
+  // Measured under a different strictness than the one highlighted: bring it
+  // in line, keeping a crop set by hand. Opening an image used to show, say,
+  // "Exact" highlighted beside numbers that came from Auto.
+  if (item.detections && item.tolerance !== state.tolerance) {
+    remeasure(item, state.open.imageData);
+    applyDetection(item, { keepEdits: true });
+  }
   hidePickError();
   el.batch.hidden = true;
   el.work.hidden = false;
@@ -506,10 +527,14 @@ function refresh() {
     );
   } else if (det.blankImage) {
     showWarning("This image is blank edge to edge, so there's nothing to crop out of it.");
-  } else if (det.rotated) {
+  } else if (det.rotated && !(item.detections.chrome && item.detections.chrome.hasVoid)) {
     // Straightened photos have blank *triangles* in the corners, so no whole row
     // or column is blank and there is no rectangle to trim. Four zeroes and
     // "no blank edge" reads like a failure, so explain the actual shape.
+    //
+    // A dark-mode app screenshot has flat black corners too, and used to get
+    // this warning. If the interface detector found a picture in it, it is a
+    // screenshot, not a straightened photo; the offer below points at the crop.
     showWarning(
       "This looks like a straightened or rotated photo — the blank areas are triangles in the corners, " +
         "not bands along the edges, so there's no rectangle to trim off. You can still type in your own numbers to crop it manually.",
@@ -659,6 +684,7 @@ function showBatch() {
     const tune = node.querySelector(".batch-tune");
 
     use.checked = item.include;
+    node.classList.toggle("is-excluded", !item.include);
     use.id = `include-${index}`;
     use.setAttribute("aria-label", `Include ${item.name}`);
     if (item.thumbUrl) thumb.src = item.thumbUrl;
@@ -755,6 +781,13 @@ function outKey(item) {
   return `${rectKey(rectFor(item))}|${typeFor(item)}`;
 }
 
+// Would transparency change the output type? Only when the type chosen
+// without it is not PNG, and only for sources that can carry alpha at all.
+function alphaMatters(item) {
+  if (item.file.type === "image/jpeg") return false;
+  return outputType(item.file.type, state.format, false, canEncodeWebP()) !== "image/png";
+}
+
 function typeFor(item) {
   return outputType(item.file.type, state.format, item.transparent, canEncodeWebP());
 }
@@ -774,13 +807,28 @@ async function build() {
 
   let bytes = 0;
   for (const item of targets) {
+    // Already encoded for this exact crop and output type: keep it. Unticking
+    // one image in a batch used to re-decode and re-encode every other one.
+    if (item.outFile && item.outKey === outKey(item)) {
+      bytes += item.outFile.size;
+      continue;
+    }
+    const open = Boolean(state.open && current() === item);
     let source = null;
     try {
       // Re-decode rather than caching every bitmap; the encode is the slow part
       // and this keeps peak memory to one image at a time.
-      source = state.open && current() === item ? state.open.source : await decodeImage(item.file);
-      const type = typeFor(item);
+      source = open ? state.open.source : await decodeImage(item.file);
+      if (id !== state.buildId) return;
       const rect = rectFor(item);
+      // Transparency picks JPEG vs PNG, so it is measured for the crop actually
+      // being written. It used to be measured once, for the DETECTED crop — which
+      // had already removed a transparent border — so unticking that side with
+      // JPEG chosen filled the border white without a word.
+      if (alphaMatters(item)) {
+        item.transparent = open ? hasTransparency(state.open.imageData, rect) : rectHasAlpha(source, rect);
+      }
+      const type = typeFor(item);
       const key = outKey(item);
       const blob = await encodeCrop(source, rect, type);
       if (id !== state.buildId) return; // superseded by a newer build
@@ -793,7 +841,7 @@ async function build() {
     } catch {
       item.outFile = null;
     } finally {
-      if (!(state.open && current() === item)) releaseSource(source);
+      if (!open) releaseSource(source);
     }
   }
   if (id !== state.buildId) return;
@@ -941,14 +989,13 @@ for (const button of el.tolerance) {
     const raw = button.dataset.tolerance;
     state.tolerance = raw === "auto" ? "auto" : Number(raw);
     for (const other of el.tolerance) other.setAttribute("aria-checked", String(other === button));
-    // Only the open image is re-measured; batch items keep what they already
-    // have unless you open them.
+    syncRadios();
+    // Only the open image is re-measured; other images catch up when they are
+    // opened (see openEditor).
     const item = current();
     if (item && state.open) {
-      // Both of these consume the strictness setting — the void scan directly,
-      // and the combined pass for its edge stage.
-      item.detections.void = measureWith(state.open.imageData);
-      item.detections.both = measureBoth(state.open.imageData);
+      invalidateBuild();
+      remeasure(item, state.open.imageData);
       applyDetection(item);
       refresh();
     }
@@ -977,6 +1024,7 @@ function setMode(mode) {
   for (const button of el.mode) {
     button.setAttribute("aria-checked", String(button.dataset.mode === mode));
   }
+  syncRadios();
   el.panelTitle.textContent = MODE_COPY[mode].title;
   el.strictness.hidden = mode === "chrome";
 
@@ -1069,6 +1117,7 @@ for (const button of el.format) {
   button.addEventListener("click", () => {
     state.format = button.dataset.format;
     for (const other of el.format) other.setAttribute("aria-checked", String(other === button));
+    syncRadios();
     scheduleBuild();
   });
 }
@@ -1083,13 +1132,41 @@ for (const type of ["dragenter", "dragover"]) {
 for (const type of ["dragleave", "drop"]) {
   el.pick.addEventListener(type, () => el.pick.classList.remove("dragging"));
 }
-el.pick.addEventListener("drop", (e) => {
-  e.preventDefault();
-  addFiles(e.dataTransfer?.files);
-});
-// The browser would otherwise navigate away to a file dropped anywhere else.
+// Files dropped anywhere are added, not just on the picker: the picker is gone
+// once the first images load, and drops elsewhere used to vanish without a
+// word. The browser would otherwise navigate away to a dropped file.
 window.addEventListener("dragover", (e) => e.preventDefault());
-window.addEventListener("drop", (e) => e.preventDefault());
+window.addEventListener("drop", (e) => {
+  e.preventDefault();
+  if (e.dataTransfer?.files?.length) addFiles(e.dataTransfer.files);
+});
+
+// Each radio group is one Tab stop, and the arrow keys move and select within
+// it — the ARIA radio-group pattern, and how native radio buttons behave. All
+// seven buttons in the editor used to be separate Tab stops that ignored the
+// arrows.
+function syncRadios() {
+  for (const group of document.querySelectorAll('[role="radiogroup"]')) {
+    for (const radio of group.querySelectorAll('[role="radio"]')) {
+      radio.tabIndex = radio.getAttribute("aria-checked") === "true" ? 0 : -1;
+    }
+  }
+}
+
+for (const group of document.querySelectorAll('[role="radiogroup"]')) {
+  group.addEventListener("keydown", (e) => {
+    const step = { ArrowRight: 1, ArrowDown: 1, ArrowLeft: -1, ArrowUp: -1 }[e.key];
+    if (!step) return;
+    const radios = [...group.querySelectorAll('[role="radio"]')];
+    const at = radios.indexOf(document.activeElement);
+    if (at < 0) return;
+    e.preventDefault();
+    const next = radios[(at + step + radios.length) % radios.length];
+    next.focus();
+    next.click();
+  });
+}
+syncRadios();
 
 document.addEventListener("paste", (e) => {
   const files = Array.from(e.clipboardData?.files || []).filter((f) => f.type.startsWith("image/"));

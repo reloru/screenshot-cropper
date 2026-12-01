@@ -11,7 +11,7 @@
     <meta name="color-scheme" content="dark light" />
     <meta name="theme-color" content="#10141c" />
     <link rel="icon" href="/icon.svg" type="image/svg+xml" />
-    <link rel="apple-touch-icon" href="/icon.svg" />
+    <link rel="apple-touch-icon" href="/apple-touch-icon.png" />
     <link rel="manifest" href="/manifest.webmanifest" />
     <link rel="stylesheet" href="/app.css" />
   </head>
@@ -166,7 +166,7 @@
     <!-- One row per edge, cloned by app.js -->
     <template id="side-row">
       <div class="side-row">
-        <input type="checkbox" class="side-use" />
+        <label class="hit side-hit"><input type="checkbox" class="side-use" /></label>
         <label class="side-name"></label>
         <span class="side-input">
           <input type="number" class="side-px" min="0" step="1" inputmode="numeric" />
@@ -184,7 +184,7 @@
     <!-- One row per image in batch mode -->
     <template id="batch-row">
       <div class="batch-row">
-        <input type="checkbox" class="batch-use" checked />
+        <label class="hit"><input type="checkbox" class="batch-use" checked /></label>
         <img class="batch-thumb" alt="" />
         <div class="batch-info">
           <span class="batch-name"></span>

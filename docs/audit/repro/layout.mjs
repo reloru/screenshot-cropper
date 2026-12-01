@@ -41,7 +41,8 @@ async function audit(page, label) {
     const doc = document.documentElement;
     const small = [];
     for (const el of document.querySelectorAll("button, input, label.picker, .side-name")) {
-      const r = el.getBoundingClientRect();
+      // A checkbox's tap target is the label wrapped round it, where there is one.
+      const r = (el.closest("label.hit") || el).getBoundingClientRect();
       if (!r.width || !r.height) continue;
       if (r.height < 44 || r.width < 24) small.push(`${el.tagName.toLowerCase()}${el.id ? "#" + el.id : ""}.${el.className || ""} "${(el.textContent || el.value || "").trim().slice(0, 24)}" ${Math.round(r.width)}x${Math.round(r.height)}`);
     }
@@ -66,32 +67,35 @@ try {
     phone: { ...devices["iPhone 13"] },
     desktop: { viewport: { width: 1280, height: 900 } },
   };
-  for (const [name, opts] of Object.entries(sizes)) {
+  // Two passes per size: measure first, screenshot second. A full-page
+  // screenshot resets Chromium's touch emulation, after which (pointer: coarse)
+  // stops matching and every later measurement would be of the desktop sizes.
+  const flow = async (opts, step) => {
     const context = await browser.newContext(opts);
     const page = await context.newPage();
     await page.goto(BASE + "/", { waitUntil: "load" });
-    await page.screenshot({ path: join(OUT, `${name}-1-picker.png`), fullPage: true });
-    await audit(page, `${name} picker`);
+    await step(page, "1-picker");
 
     await page.setInputFiles("#file", [shot]);
     await page.waitForSelector("#work:not([hidden])");
     await page.waitForFunction(() => !document.getElementById("save").disabled);
-    await page.screenshot({ path: join(OUT, `${name}-2-editor.png`), fullPage: true });
-    await audit(page, `${name} editor`);
+    await step(page, "2-editor");
 
     await page.click("#reset");
     await page.setInputFiles("#file", batch);
     await page.waitForSelector("#batch:not([hidden])");
     await page.waitForFunction(() => !document.getElementById("save").disabled);
-    await page.screenshot({ path: join(OUT, `${name}-3-batch.png`), fullPage: true });
-    await audit(page, `${name} batch`);
+    await step(page, "3-batch");
 
     await page.click(".batch-row:nth-child(1) .batch-tune");
     await page.waitForSelector("#work:not([hidden])");
     await page.waitForFunction(() => !document.getElementById("save").disabled);
-    await page.screenshot({ path: join(OUT, `${name}-4-batch-editor.png`), fullPage: true });
-    await audit(page, `${name} editor from batch`);
+    await step(page, "4-batch-editor");
     await context.close();
+  };
+  for (const [name, opts] of Object.entries(sizes)) {
+    await flow(opts, (page, label) => audit(page, `${name} ${label}`));
+    await flow(opts, (page, label) => page.screenshot({ path: join(OUT, `${name}-${label}.png`), fullPage: true }));
   }
 } finally {
   if (browser) await browser.close();
