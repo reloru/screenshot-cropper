@@ -117,6 +117,7 @@ try {
     timeout: 10_000,
   });
   ok("image loaded and a cropped file was prepared");
+  eq(await page.isVisible("#apply-all"), false, "a single image is not offered 'use this crop on all'");
 
   for (const [side, expected] of Object.entries({
     top: FIXTURE.top,
@@ -557,6 +558,144 @@ try {
     { timeout: 5000 },
   );
   ok("Start over clears the loaded image and releases the canvas");
+
+  // --- Batch: one crop for all ---------------------------------------------
+  // Detection gets one image right and another wrong, so you set the crop once
+  // and copy it everywhere. Three same-size shots get the identical pixel crop;
+  // a fourth at double the size gets it in proportion.
+  const sameFixtures = [
+    { name: "a.png", spec: { width: 300, height: 400, top: 60, bottom: 40 } }, // detected 300x300
+    { name: "b.png", spec: { width: 300, height: 400, left: 25, right: 25 } }, // detected 250x400
+    { name: "c.png", spec: { width: 300, height: 400 } }, // detected: nothing
+    { name: "d.png", spec: { width: 600, height: 800, top: 120 } }, // detected 600x680
+  ];
+  await page.setInputFiles(
+    "#file",
+    sameFixtures.map((f) => ({ name: f.name, mimeType: "image/png", buffer: encodePng(makeImage(f.spec)) })),
+  );
+  await page.waitForFunction(() => document.getElementById("batch").hidden === false, null, { timeout: 20_000 });
+  await page.waitForFunction(() => !document.getElementById("save").disabled, null, { timeout: 30_000 });
+  const batchDims = () => page.locator(".batch-dims").allTextContents();
+  eq(await page.isVisible("#batch-same"), true, "the batch list offers one crop for all");
+  eq(await page.isVisible("#batch-shared"), false, "no shared-crop notice before one is applied");
+
+  await page.click("#batch-same");
+  await page.waitForFunction(() => document.getElementById("work").hidden === false, null, { timeout: 10_000 });
+  eq(Number(await page.inputValue("#px-top")), 60, "it opens the first image with its detected crop");
+  eq(
+    (await page.textContent("#apply-all-go")).trim(),
+    "Use this crop on all 4 images",
+    "the editor offers to apply this crop to the whole batch",
+  );
+  (await page.textContent("#apply-all-note")).includes("1 of the other 3 is a different size")
+    ? ok("the editor says which images will be scaled rather than matched in pixels")
+    : bad(`apply-all note unexpected: ${await page.textContent("#apply-all-note")}`);
+
+  await page.fill("#px-top", "50");
+  await page.fill("#px-bottom", "30");
+  await page.fill("#px-left", "10");
+  await page.fill("#px-right", "20");
+  await page.waitForFunction(
+    () => document.getElementById("summary").textContent.includes("270 × 320"),
+    null,
+    { timeout: 5000 },
+  );
+  await page.click("#apply-all-go");
+  await page.waitForFunction(
+    () =>
+      document.getElementById("batch").hidden === false &&
+      document.getElementById("progress").hidden &&
+      !document.getElementById("batch-shared").hidden,
+    null,
+    { timeout: 20_000 },
+  );
+  ok("applying goes back to the list and says the crop is shared");
+  (await page.textContent("#batch-shared-text")).includes("a.png")
+    ? ok("the notice names the image the crop came from")
+    : bad(`shared notice unexpected: ${await page.textContent("#batch-shared-text")}`);
+
+  const sharedDims = await batchDims();
+  const want = ["300×400 → 270×320", "300×400 → 270×320", "300×400 → 270×320", "600×800 → 540×640"];
+  sharedDims.every((t, i) => t.startsWith(want[i]))
+    ? ok("every row shows the same crop, the double-size image in proportion")
+    : bad(`rows after applying: ${JSON.stringify(sharedDims)}`);
+
+  // Thumbnails show the cropped result, so they have to follow the new crop.
+  // 270x320 fits the 320px thumbnail box as-is; 540x640 halves to the same.
+  await page.waitForFunction(
+    () =>
+      [...document.querySelectorAll(".batch-thumb")].every(
+        (img) => img.complete && img.naturalWidth === 270 && img.naturalHeight === 320,
+      ),
+    null,
+    { timeout: 10_000 },
+  ).then(
+    () => ok("every thumbnail was redrawn with the shared crop"),
+    () => bad("thumbnails still show the old crops"),
+  );
+
+  await page.waitForFunction(
+    () => document.getElementById("save").textContent.includes("Save all 4") && !document.getElementById("save").disabled,
+    null,
+    { timeout: 20_000 },
+  );
+  const sharedDownloads = [];
+  const collectShared = (d) => sharedDownloads.push(d);
+  page.on("download", collectShared);
+  await page.click("#save");
+  const sharedDeadline = Date.now() + 20_000;
+  while (sharedDownloads.length < 4 && Date.now() < sharedDeadline) await sleep(250);
+  page.off("download", collectShared);
+  eq(sharedDownloads.length, 4, "saving the shared crop produced four files");
+  const savedSizes = [];
+  for (const d of sharedDownloads) {
+    const p = join(profile, `shared-${d.suggestedFilename()}`);
+    await d.saveAs(p);
+    const dec = decodePng(readFileSync(p));
+    savedSizes.push(`${d.suggestedFilename()}=${dec.width}x${dec.height}`);
+  }
+  savedSizes.sort();
+  const wantSizes = ["a-cropped.png=270x320", "b-cropped.png=270x320", "c-cropped.png=270x320", "d-cropped.png=540x640"];
+  JSON.stringify(savedSizes) === JSON.stringify(wantSizes)
+    ? ok(`saved files all carry the shared crop (${savedSizes.join(", ")})`)
+    : bad(`saved sizes wrong: ${savedSizes.join(", ")}`);
+
+  await page.click("#batch-undo");
+  await page.waitForFunction(
+    () => document.getElementById("batch-shared").hidden && document.getElementById("progress").hidden,
+    null,
+    { timeout: 20_000 },
+  );
+  // Undo takes back the copying, not the edit: a.png keeps the crop that was
+  // typed into it, and the other three get their detected crops back.
+  const undoneDims = await batchDims();
+  const wantUndone = ["300×400 → 270×320", "300×400 → 250×400", "300×400 · nothing to trim", "600×800 → 600×680"];
+  undoneDims.every((t, i) => t.startsWith(wantUndone[i]))
+    ? ok("Undo puts the other images' own crops back and keeps the edited one")
+    : bad(`rows after undo: ${JSON.stringify(undoneDims)}`);
+
+  // Adjusting a single image has to redraw its thumbnail too. It used to keep
+  // the old one until the mode changed.
+  await page.locator(".batch-tune").nth(1).click();
+  await page.waitForFunction(() => document.getElementById("work").hidden === false, null, { timeout: 10_000 });
+  await page.fill("#px-top", "100");
+  await page.waitForFunction(
+    () => document.getElementById("summary").textContent.includes("250 × 300"),
+    null,
+    { timeout: 5000 },
+  );
+  await page.click("#back");
+  await page.waitForFunction(
+    () => {
+      const img = document.querySelectorAll(".batch-thumb")[1];
+      return document.getElementById("batch").hidden === false && img && img.complete && img.naturalHeight === 300;
+    },
+    null,
+    { timeout: 10_000 },
+  ).then(
+    () => ok("an adjusted image's thumbnail follows its new crop"),
+    () => bad("the adjusted image kept its old thumbnail"),
+  );
 
   if (pageErrors.length) {
     bad(`page logged errors: ${pageErrors.join(" | ")}`);

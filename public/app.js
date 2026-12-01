@@ -8,7 +8,14 @@
 // One image and many images run the same path: state.items always holds the
 // list, and a single item just opens straight into the editor.
 
-import { detectVoids, detectVoidsAuto, detectChrome, detectChromeThenEdges, cropRect } from "./detect.js";
+import {
+  detectVoids,
+  detectVoidsAuto,
+  detectChrome,
+  detectChromeThenEdges,
+  cropRect,
+  transferTrim,
+} from "./detect.js";
 import {
   MAX_PIXELS,
   canCopyImages,
@@ -42,6 +49,13 @@ const el = {
   batchList: document.getElementById("batch-list"),
   batchSummary: document.getElementById("batch-summary"),
   batchAdd: document.getElementById("batch-add"),
+  batchShared: document.getElementById("batch-shared"),
+  batchSharedText: document.getElementById("batch-shared-text"),
+  batchUndo: document.getElementById("batch-undo"),
+  batchSame: document.getElementById("batch-same"),
+  applyAll: document.getElementById("apply-all"),
+  applyAllGo: document.getElementById("apply-all-go"),
+  applyAllNote: document.getElementById("apply-all-note"),
   work: document.getElementById("work"),
   back: document.getElementById("back"),
   preview: document.getElementById("preview"),
@@ -78,6 +92,11 @@ const state = {
   mode: "void",
   format: "auto",
   buildId: 0,
+  // Set while one image's crop has been copied onto the whole batch:
+  // { source: the item it came from, undo: every item's trim/use from before }.
+  // Anything that re-runs detection across the batch (a mode switch, adding
+  // images) drops it, since the snapshot would then restore stale numbers.
+  shared: null,
 };
 
 // Wording that differs between the two detectors, kept in one place so the
@@ -154,6 +173,10 @@ async function addFiles(fileList) {
   el.pick.hidden = true;
   el.progress.hidden = false;
 
+  // New images arrive with their own detected crop, so "the same crop on every
+  // image" stops being true — and its undo snapshot does not cover them.
+  state.shared = null;
+
   let failures = 0;
   for (let i = 0; i < files.length; i++) {
     el.progressText.textContent =
@@ -204,10 +227,10 @@ async function processFile(file) {
     transparent: false,
     outFile: null,
     thumbUrl: null,
-    // Which mode this thumbnail was rendered for. It shows the CROPPED result,
-    // so it goes stale the moment the mode changes — including for images you
-    // were not looking at when you changed it.
-    thumbMode: null,
+    // The crop rectangle this thumbnail was rendered for. It shows the CROPPED
+    // result, so it goes stale whenever the crop does — a mode switch, an edit
+    // in the editor, or one crop applied to the whole batch.
+    thumbKey: null,
     include: true,
     error: null,
   };
@@ -232,8 +255,9 @@ async function processFile(file) {
     };
     applyDetection(item);
     item.transparent = hasTransparency(pixels, item.detection.crop);
-    item.thumbUrl = await makeThumb(source, item.detection.crop);
-    item.thumbMode = state.mode;
+    const rect = rectFor(item);
+    item.thumbUrl = await makeThumb(source, rect);
+    item.thumbKey = rectKey(rect);
   } catch {
     item.error = "unreadable";
   } finally {
@@ -338,6 +362,15 @@ function rectFor(item) {
   );
 }
 
+const rectKey = (r) => `${r.x},${r.y},${r.width},${r.height}`;
+
+/** The trims actually in force on an item: an unticked side counts as 0. */
+function effectiveTrim(item) {
+  const trim = {};
+  for (const side of SIDES) trim[side] = effective(item, side);
+  return trim;
+}
+
 function refresh() {
   const item = current();
   if (!item || !item.detection) return;
@@ -435,6 +468,55 @@ function refresh() {
   }
 
   updateOffer(item);
+  updateApplyAll(item);
+  scheduleBuild();
+}
+
+// Only offered in an editor opened from a batch: the whole point is to copy
+// this image's crop onto the others, and a single image has no others.
+function updateApplyAll(item) {
+  el.applyAll.hidden = !isBatch();
+  if (el.applyAll.hidden) return;
+  const others = state.items.filter((other) => other !== item);
+  const resized = others.filter((other) => other.width !== item.width || other.height !== item.height).length;
+  el.applyAllGo.textContent = `Use this crop on all ${state.items.length} images`;
+  el.applyAllNote.textContent = resized
+    ? `${resized} of the other ${others.length} ${resized === 1 ? "is" : "are"} a different size, so ` +
+      `${resized === 1 ? "it gets" : "they get"} the same crop in proportion rather than in pixels.`
+    : "";
+}
+
+/** Copy the open image's crop onto every image in the batch, then go back to the list. */
+function applyToAll() {
+  const source = current();
+  if (!source || !isBatch()) return;
+  const trim = effectiveTrim(source);
+  const from = { width: source.width, height: source.height };
+  const undo = state.items.map((item) => ({ item, trim: { ...item.trim }, use: { ...item.use } }));
+
+  for (const item of state.items) {
+    if (item === source) continue;
+    const moved = transferTrim(trim, from, { width: item.width, height: item.height });
+    for (const side of SIDES) {
+      item.trim[side] = moved[side];
+      item.use[side] = moved[side] > 0;
+    }
+  }
+  state.shared = { source, undo };
+  backToBatch();
+  // The button sat at the bottom of the editor; land on the list and its
+  // confirmation instead of wherever that scroll position falls in it.
+  el.batch.scrollIntoView({ block: "start" });
+}
+
+function undoShared() {
+  if (!state.shared) return;
+  for (const { item, trim, use } of state.shared.undo) {
+    Object.assign(item.trim, trim);
+    Object.assign(item.use, use);
+  }
+  state.shared = null;
+  showBatch();
   scheduleBuild();
 }
 
@@ -491,9 +573,9 @@ function updateOffer(item) {
 function showBatch() {
   el.batch.hidden = false;
   el.work.hidden = true;
-  // Thumbnails built for the other mode have to be rebuilt from the files
+  // Thumbnails built for a different crop have to be rebuilt from the files
   // before the list means anything. refreshThumbs() calls back in here.
-  if (state.items.some((item) => item.thumbMode !== state.mode)) {
+  if (state.items.some(thumbIsStale)) {
     refreshThumbs();
     return;
   }
@@ -534,6 +616,24 @@ function showBatch() {
   });
 
   updateBatchSummary();
+
+  el.batchShared.hidden = !state.shared;
+  if (state.shared) {
+    el.batchSharedText.textContent = `Every image now has the crop from ${state.shared.source.name}.`;
+  }
+}
+
+function thumbIsStale(item) {
+  return item.thumbKey !== rectKey(rectFor(item));
+}
+
+// Opens the editor on the image to set the crop on. If a crop is already shared,
+// that is the image it came from, so you pick up where you left off.
+function openSharedEditor() {
+  const shared = state.shared ? state.items.indexOf(state.shared.source) : -1;
+  const firstIncluded = state.items.findIndex((item) => item.include);
+  const index = shared >= 0 ? shared : Math.max(0, firstIncluded);
+  openEditor(index);
 }
 
 function updateBatchSummary() {
@@ -702,6 +802,9 @@ el.reset.addEventListener("click", () => {
 
 el.back.addEventListener("click", backToBatch);
 el.batchAdd.addEventListener("click", () => el.file.click());
+el.batchSame.addEventListener("click", openSharedEditor);
+el.batchUndo.addEventListener("click", undoShared);
+el.applyAllGo.addEventListener("click", applyToAll);
 
 function clearAll() {
   closeEditor();
@@ -711,6 +814,9 @@ function clearAll() {
     if (item.thumbUrl) URL.revokeObjectURL(item.thumbUrl);
   }
   state.items = [];
+  state.shared = null;
+  el.batchShared.hidden = true;
+  el.applyAll.hidden = true;
   el.batchList.replaceChildren();
   el.work.hidden = true;
   el.batch.hidden = true;
@@ -763,6 +869,9 @@ function setMode(mode) {
   el.panelTitle.textContent = MODE_COPY[mode].title;
   el.strictness.hidden = mode === "chrome";
 
+  // Switching detector is asking for its numbers on every image, which replaces
+  // a shared crop; Undo would otherwise restore the old mode's numbers.
+  state.shared = null;
   for (const item of state.items) applyDetection(item);
   if (state.editing !== null) {
     // The batch rows behind the editor are now stale; showBatch() rebuilds them
@@ -773,27 +882,31 @@ function setMode(mode) {
   }
 }
 
+// Only the stale ones: each needs a full decode, and after an Adjust that is
+// usually one image, not the whole batch.
 async function refreshThumbs() {
+  const stale = state.items.filter(thumbIsStale);
   el.progress.hidden = false;
-  el.progressText.textContent = "Re-measuring…";
-  for (let i = 0; i < state.items.length; i++) {
-    const item = state.items[i];
-    el.progressBar.style.width = `${Math.round((i / state.items.length) * 100)}%`;
+  el.progressText.textContent = "Updating previews…";
+  for (let i = 0; i < stale.length; i++) {
+    const item = stale[i];
+    el.progressBar.style.width = `${Math.round((i / stale.length) * 100)}%`;
     await new Promise((r) => setTimeout(r, 0));
+    const rect = rectFor(item);
     let source = null;
     try {
       source = await decodeImage(item.file);
-      const url = await makeThumb(source, rectFor(item));
+      const url = await makeThumb(source, rect);
       if (item.thumbUrl) URL.revokeObjectURL(item.thumbUrl);
       item.thumbUrl = url;
     } catch {
       // Keep the stale thumbnail rather than blanking the row; the numbers
-      // beside it are rebuilt from the detection either way.
+      // beside it are rebuilt from the crop either way.
     } finally {
       releaseSource(source);
       // Marked done even on failure: a decode that failed here will fail again,
       // and showBatch() would otherwise keep asking for another refresh.
-      item.thumbMode = state.mode;
+      item.thumbKey = rectKey(rect);
     }
   }
   el.progress.hidden = true;

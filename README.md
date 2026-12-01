@@ -41,6 +41,21 @@ shows the cropped thumbnail, the before → after size, and how much came off.
 Untick anything you don't want, then **Save all** — one share sheet with every
 file in it. **Adjust** opens any single image in the full editor and comes back.
 
+**Use one crop for all images** is for when detection gets some of them wrong.
+It opens the first selected image in the editor; set the crop there (or open any
+image with **Adjust**), then tap **Use this crop on all N images**. Every image
+in the list gets that crop and you land back on the list, with an **Undo** that
+puts the other images' own crops back (the one you edited keeps your edit).
+
+The crop is copied as a share of each side, not as raw pixels. For a batch off
+one phone — every screenshot the same size — that is exactly the same pixels,
+because the status bar and the nav bar sit in the same place on all of them. An
+image of a different size gets the same crop in proportion instead of a pixel
+count that might overrun it, and the editor says how many of those there are
+before you apply. Switching **Blank edges / App interface** afterwards re-runs
+detection on every image and replaces the shared crop; images added later with
+**Add more** get their own detected crop.
+
 Images are processed one at a time and only the finished (compressed) result is
 kept in memory. Holding twenty decoded 4 MP screenshots would be ~320 MB of raw
 pixels and would kill a phone tab.
@@ -343,7 +358,19 @@ are the pixels the app would have measured.
   manual override, then saves the file and decodes it to confirm the output
   dimensions and that the bands are actually gone. Does the same for a synthetic
   feed screenshot through the interface detector, including the offer to switch
-  modes. Also checks the security headers. Needs Playwright + Chromium available.
+  modes. In batch mode it applies one image's crop to four images (one of them
+  twice the size), checks the rows, thumbnails and saved files, and undoes it.
+  Also checks the security headers. Needs Playwright + Chromium available.
+
+CI runs `npm test` and `wrangler deploy --dry-run`; it does not run the browser
+test, so run that locally before merging anything that touches `public/app.js`.
+
+## Deploy
+
+`.github/workflows/deploy.yml` deploys to Cloudflare Workers with Wrangler on
+every push to `main` (and on manual dispatch), using the `CLOUDFLARE_API_TOKEN`
+and `CLOUDFLARE_ACCOUNT_ID` Actions secrets. Changes land on `main` by squash
+merge of a pull request.
 
 **One thing no test can cover: the share sheet itself.** `navigator.share()`
 requires a real device and a real user tap, so after deploying, open the site on
@@ -362,6 +389,8 @@ public/          the entire app — served as static assets, no build step
                  detectChrome()    — the picture inside an app's interface
                  both return the same shape, so the UI and the crop path
                  consume either without knowing which ran
+                 transferTrim()    — one image's crop onto another's size,
+                 for "use this crop on all"
 src/worker.js    serves public/ and stamps the security headers
 wrangler.jsonc   run_worker_first: true, so the Worker sees every request
 ```

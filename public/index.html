@@ -71,6 +71,14 @@
           </div>
           <div id="batch-list" class="batch-list"></div>
           <p id="batch-summary" class="summary" role="status"></p>
+          <p id="batch-shared" class="notice offer" hidden>
+            <span id="batch-shared-text"></span>
+            <button type="button" id="batch-undo" class="linkish">Undo</button>
+          </p>
+          <button type="button" id="batch-same" class="wide">Use one crop for all images</button>
+          <p class="batch-same-note">
+            If the crop is wrong on some of them, set it once and every image gets the same crop.
+          </p>
         </div>
       </section>
 
@@ -115,6 +123,10 @@
             <span id="offer-text"></span>
             <button type="button" id="offer-go" class="linkish"></button>
           </p>
+          <div id="apply-all" class="apply-all" hidden>
+            <button type="button" id="apply-all-go" class="wide"></button>
+            <p id="apply-all-note" class="apply-all-note"></p>
+          </div>
         </div>
       </section>
 

@@ -517,6 +517,39 @@ main {
   min-height: 34px;
 }
 
+/* "Use one crop for all": a full-width secondary action, in the batch list and
+   in the editor when it was opened from one. */
+.wide {
+  appearance: none;
+  display: block;
+  width: 100%;
+  min-height: var(--tap);
+  margin-top: 0.85rem;
+  font: inherit;
+  font-size: 0.92rem;
+  font-weight: 600;
+  color: var(--accent);
+  background: transparent;
+  border: 1px solid var(--accent);
+  border-radius: 12px;
+  cursor: pointer;
+}
+
+.batch-same-note,
+.apply-all-note {
+  margin: 0.4rem 0 0;
+  font-size: 0.8rem;
+  color: var(--ink-dim);
+}
+
+.apply-all-note:empty {
+  display: none;
+}
+
+.apply-all[hidden] {
+  display: none;
+}
+
 /* ---- Progress ---- */
 
 .bar {

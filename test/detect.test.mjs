@@ -13,6 +13,7 @@ import {
   detectChrome,
   detectChromeThenEdges,
   cropRect,
+  transferTrim,
   colorName,
 } from "../public/detect.js";
 import { makeImage, setPixel, encodePng, decodePng, rows } from "../scripts/png.mjs";
@@ -134,6 +135,32 @@ test("cropRect clamps hand-entered overrides", () => {
   assert.deepEqual(cropRect(img, { top: -5, bottom: 0, left: 0, right: 0 }), { x: 0, y: 0, width: 100, height: 100 });
   assert.ok(cropRect(img, { top: 90, bottom: 90, left: 0, right: 0 }).height >= 1);
   assert.equal(cropRect(img, { top: 10.6, bottom: 0, left: 0, right: 0 }).y, 11, "fractional input rounds");
+});
+
+test("transferTrim gives a same-size image the identical pixel crop", () => {
+  const phone = { width: 1179, height: 2556 };
+  const trim = { top: 312, bottom: 701, left: 0, right: 3 };
+  assert.deepEqual(transferTrim(trim, phone, { ...phone }), trim);
+});
+
+test("transferTrim scales the crop to an image of a different size", () => {
+  const from = { width: 400, height: 1000 };
+  const trim = { top: 100, bottom: 250, left: 20, right: 40 };
+  assert.deepEqual(transferTrim(trim, from, { width: 800, height: 2000 }), { top: 200, bottom: 500, left: 40, right: 80 });
+  // Each axis scales on its own, so a squarer image keeps the same shares.
+  assert.deepEqual(transferTrim(trim, from, { width: 200, height: 1500 }), { top: 150, bottom: 375, left: 10, right: 20 });
+});
+
+test("transferTrim carries what was actually cropped, not what was typed", () => {
+  // 90 + 90 on a 100px axis can only crop 90 + 9; that is what carries over.
+  const r = transferTrim({ top: 90, bottom: 90, left: 0, right: 0 }, { width: 100, height: 100 }, { width: 200, height: 200 });
+  assert.deepEqual(r, { top: 180, bottom: 18, left: 0, right: 0 });
+});
+
+test("transferTrim never crops a much smaller image down to nothing", () => {
+  const r = transferTrim({ top: 500, bottom: 499, left: 0, right: 0 }, { width: 1000, height: 1000 }, { width: 3, height: 3 });
+  const rect = cropRect({ width: 3, height: 3 }, r);
+  assert.ok(rect.width >= 1 && rect.height >= 1, `got ${JSON.stringify(rect)}`);
 });
 
 test("colorName only names neutral colors", () => {
