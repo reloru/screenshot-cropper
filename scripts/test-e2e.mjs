@@ -722,6 +722,133 @@ try {
     ? ok("Start over during a redraw stays on the picker")
     : bad(`Start over during a redraw left: ${JSON.stringify(afterReset)}`);
 
+  // --- Saving only what is on screen (audit F2, F3, F8, F10) ---------------
+  const cdp = await context.newCDPSession(page);
+  const collect = async (expected, timeout = 30_000) => {
+    const got = [];
+    const onDownload = (d) => got.push(d);
+    page.on("download", onDownload);
+    await page.evaluate(() => document.getElementById("save").click());
+    const deadline = Date.now() + timeout;
+    while (got.length < expected && Date.now() < deadline) await sleep(100);
+    await sleep(500);
+    page.off("download", onDownload);
+    const out = [];
+    for (const d of got) {
+      const p = join(profile, `race-${d.suggestedFilename()}`);
+      await d.saveAs(p);
+      out.push({ name: d.suggestedFilename(), png: decodePng(readFileSync(p)) });
+    }
+    return out;
+  };
+  const saveReady = () =>
+    page.waitForFunction(() => !document.getElementById("save").disabled, null, { timeout: 60_000 });
+
+  // F2: a mode switch in the list must take Save away until the files match it.
+  // Blank edges crops these to 1200x2000; App interface finds nothing in them.
+  await page.setInputFiles(
+    "#file",
+    [0, 1, 2, 3].map((i) => ({
+      name: `bars-${i}.png`,
+      mimeType: "image/png",
+      buffer: encodePng(makeImage({ width: 1200, height: 2600, top: 300, bottom: 300 })),
+    })),
+  );
+  await page.waitForSelector("#batch:not([hidden])", { timeout: 60_000 });
+  // The mode outlives Start over, and the step above left it on App interface.
+  await page.evaluate(() => document.querySelector('#batch [data-mode="void"]').click());
+  await page.waitForSelector("#progress[hidden]", { state: "attached", timeout: 60_000 });
+  await saveReady();
+  eq(
+    await page.textContent(".batch-row .batch-dims"),
+    "1200×2600 → 1200×2000 · 23.1% off",
+    "Blank edges crops the barred images before the switch",
+  );
+  await cdp.send("Emulation.setCPUThrottlingRate", { rate: 6 });
+  const duringSwitch = await page.evaluate(() => {
+    document.querySelector('#batch [data-mode="chrome"]').click();
+    const redrawing = !document.getElementById("progress").hidden;
+    const enabled = !document.getElementById("save").disabled;
+    document.getElementById("save").click();
+    return { redrawing, enabled };
+  });
+  await cdp.send("Emulation.setCPUThrottlingRate", { rate: 1 });
+  duringSwitch.redrawing && !duringSwitch.enabled
+    ? ok("Save is unavailable while a mode switch redraws the list")
+    : bad(`during the redraw: ${JSON.stringify(duringSwitch)}`);
+  await page.waitForSelector("#progress[hidden]", { state: "attached", timeout: 60_000 });
+  await saveReady();
+  const switched = await collect(4);
+  const switchedSizes = switched.map((f) => `${f.png.width}x${f.png.height}`);
+  switched.length === 4 && switchedSizes.every((s) => s === "1200x2600")
+    ? ok("files saved after a mode switch carry the new mode's crop")
+    : bad(`saved after the switch: ${switchedSizes.join(", ")}`);
+  await page.click('#batch [data-mode="void"]');
+  await page.waitForSelector("#progress[hidden]", { state: "attached", timeout: 60_000 });
+
+  // F3: Adjust on a big red image, then at once on a small blue one. The big
+  // decode lands last; it must not end up under the small image's name.
+  await page.click("#reset");
+  await page.setInputFiles("#file", [
+    {
+      name: "A-big-red.png",
+      mimeType: "image/png",
+      buffer: encodePng(makeImage({ width: 3000, height: 3000, top: 100, content: [200, 40, 60, 255] })),
+    },
+    {
+      name: "B-small-blue.png",
+      mimeType: "image/png",
+      buffer: encodePng(makeImage({ width: 200, height: 300, top: 20, bottom: 20, content: [40, 60, 200, 255] })),
+    },
+  ]);
+  await page.waitForSelector("#batch:not([hidden])", { timeout: 60_000 });
+  await saveReady();
+  await cdp.send("Emulation.setCPUThrottlingRate", { rate: 4 });
+  await page.evaluate(() => {
+    const tunes = document.querySelectorAll(".batch-tune");
+    tunes[0].click();
+    tunes[1].click();
+  });
+  await sleep(4000);
+  await cdp.send("Emulation.setCPUThrottlingRate", { rate: 1 });
+  await page.waitForSelector("#work:not([hidden])", { timeout: 30_000 });
+  await sleep(500);
+  await saveReady();
+  const preview = await page.evaluate(() => {
+    const c = document.getElementById("preview");
+    return [...c.getContext("2d").getImageData(c.width >> 1, c.height >> 1, 1, 1).data];
+  });
+  preview[2] > preview[0] + 60
+    ? ok("the editor shows the image tapped last")
+    : bad(`preview centre is ${preview.join(",")} — the other image`);
+  const opened = await collect(1);
+  const blue = (f) => {
+    const { data, width, height } = f.png;
+    if (!data) return null;
+    const o = ((height >> 1) * width + (width >> 1)) * 4;
+    return data[o + 2] > data[o] + 60;
+  };
+  opened.length === 1 && opened[0].name.startsWith("B-") && opened[0].png.width === 200 && blue(opened[0]) !== false
+    ? ok(`two quick Adjust taps save the right pixels (${opened[0].name}, ${opened[0].png.width}x${opened[0].png.height})`)
+    : bad(`saved after two quick Adjust taps: ${opened.map((f) => `${f.name} ${f.png.width}x${f.png.height} blue=${blue(f)}`).join(", ")}`);
+
+  // F8: a file that can't be read is reported where it can be seen.
+  await page.click("#reset");
+  await page.setInputFiles("#file", [
+    { name: "ok-1.png", mimeType: "image/png", buffer: encodePng(makeImage({ width: 200, height: 300, top: 20 })) },
+    { name: "ok-2.png", mimeType: "image/png", buffer: encodePng(makeImage({ width: 200, height: 300, top: 30 })) },
+    { name: "broken.png", mimeType: "image/png", buffer: Buffer.from("not a png") },
+  ]);
+  await page.waitForSelector("#batch:not([hidden])", { timeout: 60_000 });
+  const skipped = await page.evaluate(() => {
+    const e = document.getElementById("pick-error");
+    return { text: e.textContent, shown: e.getClientRects().length > 0 };
+  });
+  skipped.shown && skipped.text.includes("1 of 3")
+    ? ok(`an unreadable file in a batch is reported on screen ("${skipped.text}")`)
+    : bad(`skipped-file message: ${JSON.stringify(skipped)}`);
+  await page.click("#reset");
+
   if (pageErrors.length) {
     bad(`page logged errors: ${pageErrors.join(" | ")}`);
   } else {

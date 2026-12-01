@@ -95,6 +95,9 @@ const state = {
   // Bumped by every thumbnail redraw and by anything that replaces the list,
   // so a redraw still running can tell it has been overtaken.
   thumbRun: 0,
+  // Bumped by every editor open and close. An open whose decode lands after
+  // its ticket was superseded drops out instead of installing its bitmap.
+  openTicket: 0,
   // Set while one image's crop has been copied onto the whole batch:
   // { source: the item it came from, undo: every item's trim/use from before }.
   // Anything that re-runs detection across the batch (a mode switch, adding
@@ -301,17 +304,34 @@ function applyDetection(item) {
 
 async function openEditor(index) {
   closeEditor();
-  state.editing = index;
+  // closeEditor() just bumped the ticket. Anything that opens or closes the
+  // editor before this decode lands bumps it again, and this open then drops
+  // out. Without that, two quick Adjust taps let the slower decode land last
+  // and replace the open bitmap under the other image's crop, which then
+  // encoded image A's pixels under image B's name.
+  const ticket = state.openTicket;
   const item = state.items[index];
 
+  let source = null;
   try {
-    const source = await decodeImage(item.file);
+    source = await decodeImage(item.file);
+    if (ticket !== state.openTicket) {
+      releaseSource(source);
+      return;
+    }
     state.open = { source, imageData: readPixels(source, item.width, item.height) };
   } catch {
+    releaseSource(source);
+    if (ticket !== state.openTicket) return;
+    // Nothing is marked as being edited, so the list and Save stay as they
+    // were; previously Save quietly narrowed to this one image.
     showPickError("That image could not be re-opened for editing.");
     return;
   }
 
+  // Only now is this the image being edited — after its pixels are in hand.
+  state.editing = index;
+  hidePickError();
   el.batch.hidden = true;
   el.work.hidden = false;
   el.back.hidden = !isBatch();
@@ -320,6 +340,7 @@ async function openEditor(index) {
 }
 
 function closeEditor() {
+  state.openTicket++;
   if (state.open) {
     releaseSource(state.open.source);
     state.open = null;
@@ -667,11 +688,28 @@ function hidePickError() {
 
 let buildTimer = null;
 
-function scheduleBuild() {
+// Anything that changes what Save would write calls this first. It disables
+// Save and Copy and retires any build in flight, so a build that finishes late
+// cannot re-enable Save holding files made for the previous crop. A mode switch
+// in the batch list used to leave Save enabled through the whole thumbnail
+// redraw, and tapping it saved every image with the old mode's crop.
+function invalidateBuild() {
+  state.buildId++;
+  clearTimeout(buildTimer);
   el.save.disabled = true;
   el.copy.disabled = true;
-  clearTimeout(buildTimer);
+}
+
+function scheduleBuild() {
+  invalidateBuild();
   buildTimer = setTimeout(build, 140);
+}
+
+// What an encoded file was made from. Save refuses a file whose key no longer
+// matches its item, as a backstop for any path that changes a crop without
+// invalidating the build.
+function outKey(item) {
+  return `${rectKey(rectFor(item))}|${typeFor(item)}`;
 }
 
 function typeFor(item) {
@@ -699,10 +737,13 @@ async function build() {
       // and this keeps peak memory to one image at a time.
       source = state.open && current() === item ? state.open.source : await decodeImage(item.file);
       const type = typeFor(item);
-      const blob = await encodeCrop(source, rectFor(item), type);
+      const rect = rectFor(item);
+      const key = outKey(item);
+      const blob = await encodeCrop(source, rect, type);
       if (id !== state.buildId) return; // superseded by a newer build
       if (!blob) throw new Error("encode failed");
       item.outFile = new File([blob], outputName(item.name, type), { type: blob.type });
+      item.outKey = key;
       bytes += blob.size;
     } catch {
       item.outFile = null;
@@ -760,6 +801,12 @@ el.save.addEventListener("click", async () => {
   const targets = state.editing !== null ? [current()] : state.items.filter((i) => i.include);
   const files = targets.map((i) => i.outFile).filter(Boolean);
   if (!files.length) return;
+  // Synchronous on purpose: nothing may be awaited before share() (see build()).
+  if (targets.some((i) => i.outFile && i.outKey !== outKey(i))) {
+    el.saveHint.textContent = "The crop just changed — updating the files. Tap Save again in a moment.";
+    scheduleBuild();
+    return;
+  }
 
   if (canShareFiles(files)) {
     try {
@@ -784,7 +831,7 @@ el.copy.addEventListener("click", async () => {
     // format is JPEG. The promise is handed straight to ClipboardItem so Safari
     // keeps the tap's activation — see copyImage().
     const png =
-      item.outFile && item.outFile.type === "image/png"
+      item.outFile && item.outFile.type === "image/png" && item.outKey === outKey(item)
         ? Promise.resolve(item.outFile)
         : (async () => {
             const source = await decodeImage(item.file);
@@ -876,6 +923,9 @@ function setMode(mode) {
   el.panelTitle.textContent = MODE_COPY[mode].title;
   el.strictness.hidden = mode === "chrome";
 
+  // Every crop is about to change; the files Save holds are for the old ones.
+  invalidateBuild();
+
   // Switching detector is asking for its numbers on every image, which replaces
   // a shared crop; Undo would otherwise restore the old mode's numbers.
   state.shared = null;
@@ -912,6 +962,9 @@ async function refreshThumbs() {
   if (run !== state.thumbRun) return;
   el.progress.hidden = true;
   el.progressBar.style.width = "0%";
+  // An Adjust tapped just before the list locked can open its editor while
+  // this runs. The editor owns the screen then; Back rebuilds the list.
+  if (state.editing !== null) return;
   showBatch();
   scheduleBuild();
 }
