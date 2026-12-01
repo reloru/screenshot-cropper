@@ -92,6 +92,9 @@ const state = {
   mode: "void",
   format: "auto",
   buildId: 0,
+  // Bumped by every thumbnail redraw and by anything that replaces the list,
+  // so a redraw still running can tell it has been overtaken.
+  thumbRun: 0,
   // Set while one image's crop has been copied onto the whole batch:
   // { source: the item it came from, undo: every item's trim/use from before }.
   // Anything that re-runs detection across the batch (a mode switch, adding
@@ -176,6 +179,8 @@ async function addFiles(fileList) {
   // New images arrive with their own detected crop, so "the same crop on every
   // image" stops being true — and its undo snapshot does not cover them.
   state.shared = null;
+  state.thumbRun++;
+  el.batch.inert = false;
 
   let failures = 0;
   for (let i = 0; i < files.length; i++) {
@@ -809,6 +814,8 @@ el.applyAllGo.addEventListener("click", applyToAll);
 function clearAll() {
   closeEditor();
   state.buildId++;
+  state.thumbRun++;
+  el.batch.inert = false;
   clearTimeout(buildTimer);
   for (const item of state.items) {
     if (item.thumbUrl) URL.revokeObjectURL(item.thumbUrl);
@@ -885,10 +892,33 @@ function setMode(mode) {
 // Only the stale ones: each needs a full decode, and after an Adjust that is
 // usually one image, not the whole batch.
 async function refreshThumbs() {
+  const run = ++state.thumbRun;
   const stale = state.items.filter(thumbIsStale);
   el.progress.hidden = false;
   el.progressText.textContent = "Updating previews…";
+  // The rows on screen still show the old crops until this finishes, and the
+  // showBatch() at the end would land on top of anything opened from them in
+  // the meantime — an Adjust tapped now came back as the list over a loaded
+  // editor. With a whole batch to redraw that window is seconds long.
+  el.batch.inert = true;
+  try {
+    await redrawThumbs(stale, run);
+  } finally {
+    // A newer redraw has its own hold on the list; leave that in place.
+    if (run === state.thumbRun) el.batch.inert = false;
+  }
+  // Start over or a new pick while this ran: the list it was redrawing is gone,
+  // and whatever replaced it owns the screen and the progress bar now.
+  if (run !== state.thumbRun) return;
+  el.progress.hidden = true;
+  el.progressBar.style.width = "0%";
+  showBatch();
+  scheduleBuild();
+}
+
+async function redrawThumbs(stale, run) {
   for (let i = 0; i < stale.length; i++) {
+    if (run !== state.thumbRun) return;
     const item = stale[i];
     el.progressBar.style.width = `${Math.round((i / stale.length) * 100)}%`;
     await new Promise((r) => setTimeout(r, 0));
@@ -909,10 +939,6 @@ async function refreshThumbs() {
       item.thumbKey = rectKey(rect);
     }
   }
-  el.progress.hidden = true;
-  el.progressBar.style.width = "0%";
-  showBatch();
-  scheduleBuild();
 }
 
 for (const button of el.mode) {
