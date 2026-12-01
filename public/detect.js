@@ -552,6 +552,26 @@ export const CHROME_DEFAULTS = {
   // interface screenshot (a settings page, a chat) from "cropping to" whatever
   // 40-pixel gap happened to be the largest.
   minBlock: 0.15,
+  // A translucent toolbar's writing is still writing. Safari's bottom bar on
+  // newer iOS is frosted glass: the URL on it is ordinary high-contrast text,
+  // but the glass under it varies by a unit or two from pixel to pixel, so
+  // its rows fail `evenness` and read as photographed. The band below a
+  // Facebook photo — ~690px of black, then the bar — therefore had no inked
+  // CHROME rows at all and was kept whole.
+  //
+  // So, in the bottom `toolbarZone` of the image only, a row that is mostly
+  // one colour (`toolbarCover`) with ink on it counts towards `bandInk` even
+  // though it failed evenness. 0.55 sits above every photographed row measured
+  // (0.48 at most) and below the glass rows it is for (0.60 for a narrow pill
+  // on black, up to 0.95 full width). It only ever applies to the band OUTSIDE
+  // the picture, so it cannot move the picture itself, and only in an image
+  // that has interface somewhere else (a non-empty palette).
+  //
+  // Built from a description of the screenshot, not a measured file — see
+  // README "Translucent toolbars". A bar with a busy photo blurred behind it
+  // scores 0.28-0.48 and is NOT caught; that needs a real file to go further.
+  toolbarZone: 0.1,
+  toolbarCover: 0.55,
 };
 
 // At most this many pixels are looked at per line. Every row and column is
@@ -932,7 +952,7 @@ function nearColor(a, b, tolerance) {
  * bad columns AT LEAST minRun long is treated as real content bleeding into
  * the band; anything shorter is noise, not a boundary.
  */
-function bandTrim(kinds, profiles, a, b, pal, opts, minRun, pictureAtEnd) {
+function bandTrim(kinds, profiles, a, b, pal, opts, minRun, pictureAtEnd, toolbarFrom = Infinity) {
   if (b <= a) return false;
   // Writing right up against the picture is not the band's writing — it is the
   // picture's own detail crossing the boundary. A film photo of a mountain
@@ -945,7 +965,10 @@ function bandTrim(kinds, profiles, a, b, pal, opts, minRun, pictureAtEnd) {
   const from = pictureAtEnd ? a : a + bleed;
   const to = pictureAtEnd ? b - bleed : b;
   let inked = 0;
-  for (let i = from; i < to; i++) if (kinds[i] === CHROME) inked++;
+  for (let i = from; i < to; i++) {
+    if (kinds[i] === CHROME) inked++;
+    else if (i >= toolbarFrom && pal.length && isToolbarWriting(kinds[i], profiles[i], opts)) inked++;
+  }
   if (inked >= opts.bandInk) return true;
   if (!pal.length) return false;
   let run = 0;
@@ -956,6 +979,13 @@ function bandTrim(kinds, profiles, a, b, pal, opts, minRun, pictureAtEnd) {
     if (run > longestBad) longestBad = run;
   }
   return longestBad < minRun;
+}
+
+// Text on a translucent toolbar: a line one colour mostly owns, with ink on it,
+// that failed only because its surface is not pixel-identical. See
+// CHROME_DEFAULTS.toolbarCover.
+function isToolbarWriting(kind, p, opts) {
+  return kind === PICTURE && p != null && p.cover >= opts.toolbarCover && p.ink >= opts.inkRow;
 }
 
 // The colour to show for a trimmed band. The middle INKED line, because that is
@@ -1006,8 +1036,11 @@ export function detectChrome(image, options = {}) {
     vertical && bandTrim(rowKinds, rowProfiles, 0, vertical.a, pal, opts, minRun(height), true)
       ? vertical.a
       : 0;
+  // Only the bottom band gets the translucent-toolbar allowance: that is where
+  // a browser's bar sits, and it is the smallest change that covers it.
+  const toolbarFrom = height - Math.round(height * opts.toolbarZone);
   const bottom =
-    vertical && bandTrim(rowKinds, rowProfiles, vertical.b, height, pal, opts, minRun(height), false)
+    vertical && bandTrim(rowKinds, rowProfiles, vertical.b, height, pal, opts, minRun(height), false, toolbarFrom)
       ? height - vertical.b
       : 0;
   const innerHeight = height - top - bottom;

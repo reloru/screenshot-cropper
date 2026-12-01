@@ -1126,3 +1126,111 @@ test("chromeRows reports, row by row, what detectChrome() decided", () => {
   assert.ok(rowsOut.slice(500).every((r) => r.kind === "blank"), "the bare band reads as blank");
   assert.deepEqual([rowsOut[550].r, rowsOut[550].g, rowsOut[550].b], UI_BG.slice(0, 3), "with its colour");
 });
+
+// --------------------------------------------------------------------------
+// Translucent toolbars. Reported on Facebook screenshots in Safari: in App
+// interface mode the ~690px of black under the photo was kept, along with the
+// URL bar at the very bottom. Newer iOS draws that bar as frosted glass, whose
+// surface varies by a unit or two per pixel, so its rows fail `evenness` and
+// the band had no writing in it as far as the detector could tell.
+//
+// Built from that description, not from a measured file (none was available),
+// so the bar is drawn several plausible ways rather than one.
+// --------------------------------------------------------------------------
+
+// Per-pixel jitter with a fully mixed hash. A plain multiply hash is regular
+// enough at even x that, sampled every other pixel (as lineProfile does on an
+// 800px row), its "glass" comes out pixel-identical and reads as painted.
+function jitter(x, y, amp) {
+  let h = Math.imul(x, 0x9e3779b1) ^ Math.imul(y, 0x85ebca6b);
+  h ^= h >>> 16;
+  h = Math.imul(h, 0x7feb352d);
+  h ^= h >>> 15;
+  h = Math.imul(h, 0x846ca68b);
+  h ^= h >>> 16;
+  return ((h >>> 0) % (2 * amp + 1)) - amp;
+}
+
+/** A glass bar: an optional pill, a soft vertical gradient, per-pixel jitter, the URL in the middle. */
+function glassBar({ pill = null, dither = 1, home = 0, url = true } = {}) {
+  return (x, y, width) => {
+    const h = 120;
+    if (url && y >= 40 && y < 76 && x >= width * 0.41 && x < width * 0.59 && Math.round(x) % 14 < 4) {
+      return [215, 215, 218, 255];
+    }
+    if (y >= h - home) return [0, 0, 0, 255];
+    if (pill && (x < width * pill[0] || x >= width * pill[1])) return [0, 0, 0, 255];
+    const v = 22 + Math.round(y / 12) + jitter(x, y, dither);
+    return [v, v, v + 2, 255];
+  };
+}
+
+const BLACK_BG = [0, 0, 0, 255];
+
+function facebookShot(header, bar, { gap = 380 } = {}) {
+  // 800x1600: header 200, photo 900, black gap, then a 120-row bar at the bottom.
+  return screen(800, [
+    [200, chromeBand(header, UI_INK, 12)],
+    [900, picture()],
+    [gap, () => BLACK_BG],
+    [120, bar],
+  ]);
+}
+
+test("writing on a translucent toolbar marks the band below the picture as interface", () => {
+  const bars = {
+    "full-width glass": glassBar(),
+    "full-width glass, grainier": glassBar({ dither: 3 }),
+    "narrow pill on black, home strip below": glassBar({ pill: [0.3, 0.7], home: 30 }),
+    "wide pill": glassBar({ pill: [0.14, 0.86] }),
+  };
+  for (const [headerName, header] of [["near-black header", UI_BG], ["black header", BLACK_BG], ["grey header", [35, 38, 44, 255]]]) {
+    for (const [name, bar] of Object.entries(bars)) {
+      const r = detectChrome(facebookShot(header, bar));
+      assert.equal(r.bottom, 500, `${headerName}, ${name}: bottom=${r.bottom}, want 500 (the black and the bar)`);
+      assert.equal(r.top, 200, `${headerName}, ${name}: top=${r.top}`);
+    }
+  }
+});
+
+test("a glass-like strip with nothing written on it is still left alone", () => {
+  const r = detectChrome(facebookShot(UI_BG, glassBar({ url: false })));
+  assert.equal(r.bottom, 0, `bottom=${r.bottom}: trimmed a band with no writing in it`);
+});
+
+test("the translucent-toolbar allowance only covers the bottom tenth", () => {
+  // The same bar lifted 200 rows clear of the bottom edge, black below it.
+  const img = screen(800, [
+    [200, chromeBand(UI_BG, UI_INK, 12)],
+    [900, picture()],
+    [180, () => BLACK_BG],
+    [120, glassBar()],
+    [200, () => BLACK_BG],
+  ]);
+  const r = detectChrome(img);
+  assert.equal(r.bottom, 0, `bottom=${r.bottom}: glass rows outside the toolbar zone were counted as writing`);
+});
+
+test("an image with no interface anywhere gets no translucent-toolbar allowance", () => {
+  const img = screen(800, [
+    [1100, picture()],
+    [380, () => BLACK_BG],
+    [120, glassBar()],
+  ]);
+  const r = detectChrome(img);
+  assert.equal(r.bottom, 0, `bottom=${r.bottom}: trimmed a photograph that has no interface in it`);
+});
+
+test("a dim photograph running to the bottom edge is not taken for a toolbar", () => {
+  // The dim-photo signature (one colour owns the row, specks read as ink, the
+  // surface fails evenness) is exactly what the toolbar allowance looks for.
+  // It must not matter when the dim rows belong to the picture itself.
+  const img = screen(800, [
+    [200, chromeBand(UI_BG, UI_INK, 12)],
+    [700, picture()],
+    [700, darkPicture()],
+  ]);
+  const r = detectChrome(img);
+  assert.equal(r.bottom, 0, `bottom=${r.bottom}: ate the dim bottom of the picture`);
+  assert.equal(r.crop.height, 1400);
+});

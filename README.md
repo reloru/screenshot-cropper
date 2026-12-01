@@ -260,6 +260,42 @@ be a single stray pixel nowhere near either edge. It's bridged the same way now,
 against the same threshold, so only a run long enough to be real content still
 holds the band back.
 
+**Writing on a translucent toolbar is still writing.** Facebook screenshots in
+Safari kept ~690px of black under the photo, plus the URL bar at the very
+bottom. On newer iOS that bar is frosted glass. The URL on it is ordinary
+high-contrast text, but the glass varies by a unit or two from pixel to
+pixel, so its rows fail the painted-vs-photographed test. That left a band of
+bare black ending in "photograph", with nothing written on it as far as the
+detector could tell.
+
+In the bottom 10% of the image, a row that is mostly one colour (coverage
+≥ 0.55) and carries ink now counts as writing, even though it failed
+evenness. Two limits keep this safe:
+
+- It only applies to the band *outside* the picture, so it can't move the
+  picture itself.
+- It only applies when the image has interface somewhere else, so a plain
+  photograph gets no such allowance.
+
+The 0.55 sits above every photographed row measured (0.48 at most) and below
+the glass rows it exists for (0.60 for a narrow pill on black, up to 0.95
+full width).
+
+Unlike every other rule here, this one was **built from a description, not a
+measured file**, because no screenshot was available. The tests therefore
+draw the bar several plausible ways: full width or a pill, finer or coarser
+grain, black, near-black or grey header. They also pin four counter-cases
+that must stay untrimmed: a bar with nothing written on it, glassy writing
+above the bottom tenth, an image with no interface, and a dim photo running
+to the bottom edge. All 69 results on the real images in `debug-images/` are
+unchanged.
+
+What it does **not** cover: a bar with a busy photo blurred behind it. Those
+rows score 0.28–0.48 coverage, the same as a photograph, and stay unexplained
+until a real file shows what else separates them. If a Safari bar is still
+being kept, that file is the next thing to measure, with
+`npm run inspect -- <file> --rows 2400`.
+
 There is no strictness control here — nothing in it is a tolerance sweep — so
 that control is hidden rather than left sitting there doing nothing.
 
