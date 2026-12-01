@@ -323,6 +323,7 @@ not to be the real one, once shipping a regression. These two close that loop.
 npm run inspect -- shots/*                    # what each mode measures
 npm run inspect -- shot.heic --map            # where the busy pixels are
 npm run inspect -- shot.heic --overlay /tmp/x # the app's preview, as files
+npm run inspect -- shot.png --rows 2000       # how interface mode reads each row
 npm run decode  -- shots/* --out /tmp/png     # anything -> PNG, to look at
 ```
 

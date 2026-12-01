@@ -18,13 +18,17 @@
 //                the trimmed bands shaded, the same way the app previews it.
 //                For seeing an over-crop, this beats staring at numbers.
 //   --mode       restrict to void | chrome | both (default: all three).
+//   --rows [y]   how the interface detector classifies every row, collapsed
+//                into runs, from row y down (default 0). This is the question
+//                behind most interface-mode misses: which rows read as
+//                PICTURE, BLANK or CHROME, and on which measure they failed.
 
 import { writeFileSync, mkdirSync } from "node:fs";
 import { basename, extname, join } from "node:path";
 
 import { decodeAll } from "./decode.mjs";
 import { encodePng } from "./png.mjs";
-import { detectVoidsAuto, detectChrome, detectChromeThenEdges } from "../public/detect.js";
+import { detectVoidsAuto, detectChrome, detectChromeThenEdges, chromeRows } from "../public/detect.js";
 
 const MODES = {
   void: ["blank edges (auto)", (img) => detectVoidsAuto(img)],
@@ -109,7 +113,32 @@ const flag = (name) => {
 const has = (name) => args.includes(name);
 const overlayDir = flag("--overlay");
 const only = flag("--mode");
-const consumed = new Set([overlayDir, only]);
+const rowsFromArg = flag("--rows");
+const rowsFrom = has("--rows") ? (/^\d+$/.test(rowsFromArg ?? "") ? Number(rowsFromArg) : 0) : null;
+const consumed = new Set([overlayDir, only, /^\d+$/.test(rowsFromArg ?? "") ? rowsFromArg : null]);
+
+/** Row classifications collapsed into runs, with the measures that decided them. */
+function rowRuns(img, from) {
+  const runs = [];
+  chromeRows(img).forEach((row, y) => {
+    const last = runs[runs.length - 1];
+    if (last && last.kind === row.kind) {
+      last.b = y + 1;
+      last.rows.push(row);
+    } else runs.push({ kind: row.kind, a: y, b: y + 1, rows: [row] });
+  });
+  const avg = (rows, k) => (rows.reduce((s, r) => s + r[k], 0) / rows.length).toFixed(2);
+  let out = "";
+  for (const run of runs) {
+    if (run.b <= from) continue;
+    const mid = run.rows[run.rows.length >> 1];
+    out +=
+      `  ${String(run.a).padStart(5)}-${String(run.b).padEnd(5)} ${run.kind.padEnd(7)} ${String(run.b - run.a).padStart(5)} rows` +
+      `  cover ${avg(run.rows, "cover")}  even ${avg(run.rows, "even")}  ink ${avg(run.rows, "ink")}` +
+      `  rgb ${mid.r},${mid.g},${mid.b}\n`;
+  }
+  return out;
+}
 const files = args.filter((a) => !a.startsWith("--") && !consumed.has(a));
 
 if (!files.length) {
@@ -151,5 +180,6 @@ for (const img of await decodeAll(files)) {
     }
   }
   if (has("--map")) console.log("\n" + contentMap(img));
+  if (rowsFrom !== null) console.log(`\n  rows (interface detector), from y=${rowsFrom}:\n` + rowRuns(img, rowsFrom));
 }
 if (overlayDir) console.log(`\noverlays written to ${overlayDir}`);

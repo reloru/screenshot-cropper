@@ -15,6 +15,7 @@ import {
   cropRect,
   transferTrim,
   colorName,
+  chromeRows,
 } from "../public/detect.js";
 import { makeImage, setPixel, encodePng, decodePng, rows } from "../scripts/png.mjs";
 
@@ -1108,4 +1109,20 @@ test("detectChrome returns the same shape detectVoids does", () => {
   for (const side of ["top", "bottom", "left", "right"]) {
     assert.deepEqual(Object.keys(chrome.sides[side]).sort(), Object.keys(voids.sides[side]).sort());
   }
+});
+
+test("chromeRows reports, row by row, what detectChrome() decided", () => {
+  // The diagnostic behind `npm run inspect -- <file> --rows`. It has to agree
+  // with the detector, or it sends a diagnosis down the wrong path.
+  const img = screen(800, [
+    [200, chromeBand(UI_BG, UI_INK, 12)],
+    [300, picture()],
+    [100, () => UI_BG],
+  ]);
+  const rowsOut = chromeRows(img);
+  assert.equal(rowsOut.length, img.height, "one entry per row");
+  assert.ok(rowsOut.slice(0, 200).some((r) => r.kind === "chrome"), "the inked band reads as chrome");
+  assert.ok(rowsOut.slice(200, 500).every((r) => r.kind === "picture"), "the picture reads as picture");
+  assert.ok(rowsOut.slice(500).every((r) => r.kind === "blank"), "the bare band reads as blank");
+  assert.deepEqual([rowsOut[550].r, rowsOut[550].g, rowsOut[550].b], UI_BG.slice(0, 3), "with its colour");
 });

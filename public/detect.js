@@ -1075,6 +1075,25 @@ export function detectChrome(image, options = {}) {
 }
 
 /**
+ * How detectChrome() reads each row, for diagnosing a real screenshot with
+ * `npm run inspect -- <file> --rows`. Not used by the app.
+ *
+ * @returns {{kind: "picture"|"blank"|"chrome", cover, even, ink, r, g, b}[]}
+ *          one entry per row, top to bottom
+ */
+export function chromeRows(image, options = {}) {
+  const { data, width, height } = image;
+  const opts = { ...CHROME_DEFAULTS, ...options };
+  const names = ["picture", "blank", "chrome"];
+  const out = [];
+  for (let y = 0; y < height; y++) {
+    const p = lineProfile(data, y * width * 4, 4, width, opts.tolerance, opts.contrast, opts.edgeMargin);
+    out.push({ kind: names[classify(p, opts)], ...(p || { cover: 0, even: 0, ink: 0, r: 0, g: 0, b: 0 }) });
+  }
+  return out;
+}
+
+/**
  * Interface first, then blank edges — the two detectors run one after the other,
  * the second one inside the first one's crop.
  *
