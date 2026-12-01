@@ -121,6 +121,30 @@ anything more than 2px above the run's anchor would have started a new run.
 Tolerance that begins eating real content doesn't creep, it lunges (0 → 206 on a
 smoothly-lit wall), so it breaks the run and loses on length instead.
 
+**A run that reads the whole image as blank has measured nothing.** On a
+low-contrast photo (fog, a night shot, a plain wall), every tolerance from
+about 24 up flattens the whole frame. Ten identical "everything" answers then
+make the longest plateau, so the top side took the full height and a 600×800
+photo came out 600×1. Nothing flagged it, because the blank-image warning needs
+*every* run to agree and the low tolerances had seen content.
+
+Now, when some runs (not all) read the image as blank, each side is decided
+only by the runs that could still see content. A side is trusted only if at
+least three of them, and more than half, give the same answer:
+
+- A dim letterboxed video reads 150, 150, 150, 150 right up to the tolerance
+  where its picture flattens, and keeps its bars.
+- Fog reads 0, 0, 481, 481 (its horizon), and a wall reads 0, 282, 282 (its
+  light switch). Those sides report nothing rather than a guess.
+
+Simply dropping the blank runs is not enough, for exactly that reason: the fog
+photo would then crop to its 79-row horizon. An image with no blank run is
+untouched, and a genuinely blank image is still reported as one.
+
+This rule comes from synthetic photos, found by an audit rather than a broken
+real screenshot. All 69 results on the real images (23 images, three modes)
+are unchanged by it.
+
 One line further in, the boundary pixel is often a **blend** rather than either
 thing: the crop that made the bar landed between pixels, so the last column is
 (say) 22% white over 78% content, uniformly down its length. It reads as a faint

@@ -1234,3 +1234,78 @@ test("a dim photograph running to the bottom edge is not taken for a toolbar", (
   assert.equal(r.bottom, 0, `bottom=${r.bottom}: ate the dim bottom of the picture`);
   assert.equal(r.crop.height, 1400);
 });
+
+// --------------------------------------------------------------------------
+// Low-contrast photographs in Blank-edges mode (audit F1). On fog, a night shot
+// or a plain wall, every tolerance from about 24 up reads the whole image as
+// blank. That run of identical answers was the longest plateau, so the top side
+// took the full height and the photo came out 600x1, with no warning, because
+// blankImage needs every run to agree. Synthetic: no real photo of this kind
+// was available, and none of the 23 real images is affected either way.
+// --------------------------------------------------------------------------
+
+function photo(width, height, paint) {
+  return rows(width, [[height, (x, y) => [...paint(x, y), 255]]]);
+}
+
+const LOW_CONTRAST = {
+  // An overcast sky over a soft, low hill.
+  fog: photo(600, 800, (x, y) => {
+    const v = 200 - y / 20 + (y > 520 + 40 * Math.sin(x / 60) ? -22 : 0) + jitter(x, y, 5);
+    return [v, v + 2, v + 6];
+  }),
+  // Near-black, with one dim lit window.
+  night: photo(600, 800, (x, y) => {
+    const v = 14 + (x > 260 && x < 340 && y > 360 && y < 440 ? 30 : 0) + jitter(x, y, 6);
+    return [v, v, v + 3];
+  }),
+  // A plain wall, lit from one side, with a light switch.
+  wall: photo(600, 800, (x, y) => {
+    const v = 228 - x / 40 + (x > 280 && x < 320 && y > 380 && y < 440 ? -25 : 0) + jitter(x, y, 3);
+    return [v, v - 3, v - 10];
+  }),
+};
+
+test("a low-contrast photo is never cropped to a sliver in Blank-edges mode", () => {
+  for (const [name, img] of Object.entries(LOW_CONTRAST)) {
+    const r = detectVoidsAuto(img);
+    assert.deepEqual(
+      [r.top, r.bottom, r.left, r.right],
+      [0, 0, 0, 0],
+      `${name}: trimmed ${r.top}/${r.bottom}/${r.left}/${r.right}, leaving ${r.crop.width}x${r.crop.height}`,
+    );
+    assert.equal(r.blankImage, false, `${name}: called blank edge to edge`);
+    assert.equal(r.rotated, false, `${name}: called a straightened photo`);
+  }
+});
+
+test("a dim letterboxed video keeps its bars even though high tolerances flatten everything", () => {
+  // The counter-case. The picture is dim enough that from tolerance 24 up the
+  // sweep reads the whole frame as blank (the whole-height answer wins on
+  // length), but every tolerance below that agrees on 150px bars. Those are a
+  // real edge and must still be trimmed. Before the fix this came out 600x1.
+  const img = photo(600, 800, (x, y) => {
+    if (y < 150 || y >= 650) return [0, 0, 0];
+    const v = 20 + ((x * 53 + y * 31) % 30) + jitter(x, y, 4);
+    return [v, v, v + 3];
+  });
+  const sweep = [24, 80].map((tolerance) => detectVoids(img, { tolerance }));
+  assert.ok(sweep.every((s) => s.blankImage), "the fixture must flatten at high tolerance to test anything");
+  const r = detectVoidsAuto(img);
+  assert.equal(r.top, 150, `top=${r.top}`);
+  assert.equal(r.bottom, 150, `bottom=${r.bottom}`);
+});
+
+test("bright letterbox bars are kept whichever run of the plateau holds the maximum", () => {
+  // Columns go flat at high tolerance here (blankImage), but the top answer is
+  // 150 at every tolerance. The fallback above must key on the ANSWER being the
+  // whole axis, not on the winning run being blank for some other reason.
+  const img = photo(600, 800, (x, y) => {
+    if (y < 150 || y >= 650) return [0, 0, 0];
+    const v = 60 + ((x * 53 + y * 31) % 30) + jitter(x, y, 4);
+    return [v, v - 5, v + 3];
+  });
+  const r = detectVoidsAuto(img);
+  assert.equal(r.top, 150, `top=${r.top}`);
+  assert.equal(r.bottom, 150, `bottom=${r.bottom}`);
+});

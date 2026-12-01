@@ -27,11 +27,14 @@ by squash-merging a PR after the CI checks pass.
   `public/app.js` is UI wiring only.
 - Every detection rule in `detect.js` comes from a real screenshot that broke;
   the README explains each one. Add a regression test with any new rule, and
-  use `npm run inspect` against a real file before changing a rule. The one
-  exception is the translucent-toolbar allowance (`toolbarCover`), built from
-  a description at the owner's request. When a real Safari screenshot with
-  that bar turns up, measure it with `inspect --rows` and rework the rule to
-  match.
+  use `npm run inspect` against a real file before changing a rule. Two
+  exceptions, both documented in the README:
+  - The translucent-toolbar allowance (`toolbarCover`) was built from a
+    description at the owner's request. When a real Safari screenshot with
+    that bar turns up, measure it with `inspect --rows` and rework the rule to
+    match.
+  - The blank-run rule in `detectVoidsAuto` (`MIN_AGREEING`) came from the
+    2026-12-01 audit's synthetic photos.
 - The cropped file is encoded before the Save tap, not inside the handler:
   iOS Safari drops `navigator.share()` once the handler awaits anything.
 - Batch thumbnails are keyed by their crop rectangle (`thumbKey`); anything
