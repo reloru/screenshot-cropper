@@ -86,16 +86,41 @@ export function hasTransparency(imageData, rect) {
  * lossless subset of the pixels, so a PNG screenshot stays bit-perfect, while a
  * photo that is already JPEG is not improved by being re-wrapped in PNG — it
  * only gets bigger. Transparency forces PNG regardless.
+ *
+ * `webp` says whether this browser can encode WebP at all (see canEncodeWebP).
+ * Safari cannot, and hands back a PNG when asked: a WebP source then goes the
+ * way HEIC does, to JPEG, rather than to a PNG several times the size.
  */
-export function outputType(inputType, format, transparent) {
+export function outputType(inputType, format, transparent, webp = true) {
   if (format === "png") return "image/png";
   if (format === "jpeg") return transparent ? "image/png" : "image/jpeg";
   if (transparent) return "image/png";
-  if (inputType === "image/jpeg" || inputType === "image/webp") return inputType;
+  if (inputType === "image/jpeg") return inputType;
+  if (inputType === "image/webp") return webp ? inputType : "image/jpeg";
   if (inputType === "image/png") return "image/png";
   // HEIC and friends cannot be re-encoded by canvas; they are photos, so JPEG
   // is the size-sane choice.
   return "image/jpeg";
+}
+
+let webpEncoding = null;
+
+/**
+ * Can this browser's canvas encode WebP? Safari cannot (WebKit bug 226950,
+ * WONTFIX) and silently returns a PNG instead, which is the specified fallback
+ * for any unsupported type. Probed once, synchronously, on a 1x1 canvas.
+ */
+export function canEncodeWebP() {
+  if (webpEncoding === null) {
+    try {
+      const c = document.createElement("canvas");
+      c.width = c.height = 1;
+      webpEncoding = c.toDataURL("image/webp").startsWith("data:image/webp");
+    } catch {
+      webpEncoding = false;
+    }
+  }
+  return webpEncoding;
 }
 
 export function outputName(inputName, type) {

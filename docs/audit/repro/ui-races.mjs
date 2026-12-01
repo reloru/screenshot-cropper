@@ -251,7 +251,13 @@ const SCENARIOS = {
     await page.click("#reset");
     const afterReset = await page.evaluate(() => !document.getElementById("pick").hidden);
     await cdp.send("Emulation.setCPUThrottlingRate", { rate: 1 });
-    await page.waitForSelector("#progress[hidden]", { state: "attached", timeout: 60_000 });
+    // Start over hides the progress bar at once, so it says nothing about
+    // whether the added files have finished; wait for whatever they draw.
+    await page
+      .waitForFunction(() => !document.getElementById("batch").hidden || !document.getElementById("work").hidden, null, {
+        timeout: 15_000,
+      })
+      .catch(() => {});
     await sleep(1500);
     const end = await page.evaluate(() => ({
       pick: !document.getElementById("pick").hidden,

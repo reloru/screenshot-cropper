@@ -19,6 +19,7 @@ import {
 import {
   MAX_PIXELS,
   canCopyImages,
+  canEncodeWebP,
   canShareFiles,
   copyImage,
   decodeImage,
@@ -98,6 +99,9 @@ const state = {
   // Bumped by every editor open and close. An open whose decode lands after
   // its ticket was superseded drops out instead of installing its bitmap.
   openTicket: 0,
+  // Bumped by Start over. A load still measuring files from before it stops
+  // at its next await instead of drawing them back over the picker.
+  session: 0,
   // Set while one image's crop has been copied onto the whole batch:
   // { source: the item it came from, undo: every item's trim/use from before }.
   // Anything that re-runs detection across the batch (a mode switch, adding
@@ -141,6 +145,7 @@ for (const side of SIDES) {
     const item = current();
     if (!item) return;
     item.use[side] = row.use.checked;
+    item.edited = true;
     refresh();
   });
   row.px.addEventListener("input", () => {
@@ -150,6 +155,7 @@ for (const side of SIDES) {
     item.trim[side] = n;
     // Typing a number is intent to crop that side; typing zero is intent not to.
     item.use[side] = n > 0;
+    item.edited = true;
     row.use.checked = item.use[side];
     refresh();
   });
@@ -158,6 +164,7 @@ for (const side of SIDES) {
     if (!item) return;
     item.trim[side] += Number(row.extend.dataset.extra || 0);
     item.use[side] = true;
+    item.edited = true;
     row.extend.hidden = true;
     refresh();
   });
@@ -168,12 +175,28 @@ for (const side of SIDES) {
 
 // -------------------------------------------------------------------- loading
 
-async function addFiles(fileList) {
+// Loads run one at a time, in the order they were asked for: a paste that lands
+// while a pick is still being measured waits its turn instead of interleaving
+// with it. Each load belongs to the session it was asked for in, and Start over
+// ends that session — a load still running used to carry on, and finished by
+// drawing the files it had left back on screen under the picker.
+let loading = Promise.resolve();
+
+function addFiles(fileList) {
+  // Copied now: the input's FileList can change before this load's turn.
   const files = Array.from(fileList || []).filter((f) => f.type.startsWith("image/"));
   if (!files.length) {
     showPickError("No image files there. Pick a PNG, JPEG, or HEIC screenshot.");
-    return;
+    return loading;
   }
+  const session = state.session;
+  loading = loading
+    .then(() => (session === state.session ? loadFiles(files, session) : undefined))
+    .catch(() => {});
+  return loading;
+}
+
+async function loadFiles(files, session) {
   hidePickError();
   closeEditor();
   el.pick.hidden = true;
@@ -183,7 +206,9 @@ async function addFiles(fileList) {
   // image" stops being true — and its undo snapshot does not cover them.
   state.shared = null;
   state.thumbRun++;
-  el.batch.inert = false;
+  // Locked while it loads, as during a thumbnail redraw: an Adjust or a mode
+  // switch tapped now would be drawn over by the list this load ends on.
+  el.batch.inert = true;
 
   let failures = 0;
   for (let i = 0; i < files.length; i++) {
@@ -192,11 +217,17 @@ async function addFiles(fileList) {
     el.progressBar.style.width = `${Math.round((i / files.length) * 100)}%`;
     // Yield so the progress line actually paints between images.
     await new Promise((r) => setTimeout(r, 0));
+    if (session !== state.session) return;
     const item = await processFile(files[i]);
+    if (session !== state.session) {
+      if (item.thumbUrl) URL.revokeObjectURL(item.thumbUrl);
+      return;
+    }
     if (item.error) failures++;
     state.items.push(item);
   }
 
+  el.batch.inert = false;
   el.progress.hidden = true;
   el.progressBar.style.width = "0%";
   if (failures) {
@@ -214,6 +245,7 @@ async function addFiles(fileList) {
 
   if (state.items.length === 1) {
     await openEditor(0);
+    if (session !== state.session) return;
   } else {
     showBatch();
   }
@@ -239,6 +271,10 @@ async function processFile(file) {
     // result, so it goes stale whenever the crop does — a mode switch, an edit
     // in the editor, or one crop applied to the whole batch.
     thumbKey: null,
+    // Set by any hand edit (a typed number, a ticked side, "+N px more") and
+    // cleared whenever detection is applied to this image again. A mode switch
+    // leaves edited images alone; see setMode().
+    edited: false,
     include: true,
     error: null,
   };
@@ -291,9 +327,13 @@ function measureBoth(pixels) {
 }
 
 /** Point an item at the active detector's result and reset its trim to match. */
-function applyDetection(item) {
+function applyDetection(item, { keepEdits = false } = {}) {
   if (!item.detections) return;
   item.detection = item.detections[state.mode];
+  // The detection (colours, warnings) always follows the mode; a hand-edited
+  // crop is only replaced when asked for.
+  if (keepEdits && item.edited) return;
+  item.edited = false;
   for (const side of SIDES) {
     item.trim[side] = item.detection[side];
     item.use[side] = item.detection[side] > 0;
@@ -518,7 +558,7 @@ function applyToAll() {
   if (!source || !isBatch()) return;
   const trim = effectiveTrim(source);
   const from = { width: source.width, height: source.height };
-  const undo = state.items.map((item) => ({ item, trim: { ...item.trim }, use: { ...item.use } }));
+  const undo = state.items.map((item) => ({ item, trim: { ...item.trim }, use: { ...item.use }, edited: item.edited }));
 
   for (const item of state.items) {
     if (item === source) continue;
@@ -527,6 +567,7 @@ function applyToAll() {
       item.trim[side] = moved[side];
       item.use[side] = moved[side] > 0;
     }
+    item.edited = false;
   }
   state.shared = { source, undo };
   backToBatch();
@@ -537,9 +578,10 @@ function applyToAll() {
 
 function undoShared() {
   if (!state.shared) return;
-  for (const { item, trim, use } of state.shared.undo) {
+  for (const { item, trim, use, edited } of state.shared.undo) {
     Object.assign(item.trim, trim);
     Object.assign(item.use, use);
+    item.edited = edited;
   }
   state.shared = null;
   showBatch();
@@ -628,6 +670,7 @@ function showBatch() {
       removed > 0
         ? `${item.width}×${item.height} → ${rect.width}×${rect.height} · ${(removed * 100).toFixed(1)}% off`
         : `${item.width}×${item.height} · nothing to trim`;
+    if (item.edited) dims.textContent += " · your crop";
     node.classList.toggle("is-untrimmed", removed <= 0);
 
     use.addEventListener("change", () => {
@@ -713,7 +756,7 @@ function outKey(item) {
 }
 
 function typeFor(item) {
-  return outputType(item.file.type, state.format, item.transparent);
+  return outputType(item.file.type, state.format, item.transparent, canEncodeWebP());
 }
 
 // Cropped files are built ahead of the tap, not inside the Save handler.
@@ -742,7 +785,9 @@ async function build() {
       const blob = await encodeCrop(source, rect, type);
       if (id !== state.buildId) return; // superseded by a newer build
       if (!blob) throw new Error("encode failed");
-      item.outFile = new File([blob], outputName(item.name, type), { type: blob.type });
+      // Named from what the encoder actually produced, not what was asked
+      // for: a browser that can't encode a type returns PNG without saying so.
+      item.outFile = new File([blob], outputName(item.name, blob.type), { type: blob.type });
       item.outKey = key;
       bytes += blob.size;
     } catch {
@@ -859,6 +904,7 @@ el.batchUndo.addEventListener("click", undoShared);
 el.applyAllGo.addEventListener("click", applyToAll);
 
 function clearAll() {
+  state.session++;
   closeEditor();
   state.buildId++;
   state.thumbRun++;
@@ -915,7 +961,18 @@ for (const button of el.tolerance) {
 // hidden rather than left there doing nothing. It comes BACK for interface +
 // edges, because that mode's second stage is the void scan.
 function setMode(mode) {
-  if (state.mode === mode) return;
+  if (state.mode === mode) {
+    // Tapping the mode that is already selected, in the editor, puts this
+    // image back on that mode's detected crop: the way back from a hand edit,
+    // now that a mode switch no longer overwrites one.
+    const item = current();
+    if (item && item.edited) {
+      invalidateBuild();
+      applyDetection(item);
+      refresh();
+    }
+    return;
+  }
   state.mode = mode;
   for (const button of el.mode) {
     button.setAttribute("aria-checked", String(button.dataset.mode === mode));
@@ -928,8 +985,16 @@ function setMode(mode) {
 
   // Switching detector is asking for its numbers on every image, which replaces
   // a shared crop; Undo would otherwise restore the old mode's numbers.
+  //
+  // Except where a crop was set by hand. The mode buttons sit inside one
+  // image's editor, so they read as per-image, and they used to reset every
+  // image in the batch — wiping crops typed into images that weren't even on
+  // screen. Hand-edited images keep their crop now. The image open in the
+  // editor is the exception: the switch was tapped on it, so it takes the new
+  // mode's numbers.
   state.shared = null;
-  for (const item of state.items) applyDetection(item);
+  const open = current();
+  for (const item of state.items) applyDetection(item, { keepEdits: item !== open });
   if (state.editing !== null) {
     // The batch rows behind the editor are now stale; showBatch() rebuilds them
     // when you go back.

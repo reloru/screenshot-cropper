@@ -56,6 +56,16 @@ before you apply. Switching **Blank edges / App interface** afterwards re-runs
 detection on every image and replaces the shared crop; images added later with
 **Add more** get their own detected crop.
 
+A crop you set by hand survives a mode switch. Typing a number, ticking or
+unticking a side, or taking a **+N px more** all mark that image, and the list
+shows **· your crop** on its row. Switching mode re-detects every image except
+those. The exception is the image open in the editor: the switch was tapped
+on it, so it takes the new mode's numbers. To put an edited image back on
+its detected crop, open it and tap the mode that is already selected.
+
+The mode buttons used to reset every image in the batch, including crops
+typed into images that weren't even on screen.
+
 Images are processed one at a time and only the finished (compressed) result is
 kept in memory. Holding twenty decoded 4 MP screenshots would be ~320 MB of raw
 pixels and would kill a phone tab.
@@ -67,6 +77,14 @@ compromise: cropping only ever *drops* pixels, so a PNG screenshot comes out
 bit-for-bit identical, while a photo that is already JPEG gains nothing from
 being re-wrapped in PNG — it just gets several times larger. **PNG** and
 **JPEG** force the issue.
+
+WebP is matched only where the browser can actually write it. Safari can't:
+asked for WebP, its canvas quietly returns a PNG (WebKit bug 226950, closed
+WONTFIX). On iPhone that produced a PNG named `.webp`, several times the size,
+under a note saying "saves as WebP". The page now probes for a WebP encoder
+once. Without one, a WebP photo goes the way HEIC does, to JPEG. Every saved
+file is also named from the bytes actually produced, not the type requested,
+so name and contents can't disagree.
 
 One guard: JPEG has no alpha channel, so an image with transparent edges stays
 PNG even if you ask for JPEG, rather than silently filling those areas in.
@@ -355,6 +373,10 @@ Tried inline, it cost 12px off the top of a dim photograph silently and broke tw
 of that detector's own regression tests. As a mode you pick, an over-trim lands
 in the editable side fields where you can see it and type over it. The strictness
 control comes back here too, because this mode's second stage is the void scan.
+It applies to that stage *only*. It used to reach the interface stage too, as
+that detector's own per-pixel tolerance. **Loose** then cropped a YouTube
+screenshot to its "Up next" banner instead of the video, and **Exact** could
+lose the interface altogether.
 
 **Straightened photos are out of scope by construction.** If you rotate a photo,
 the black fills the *corners* as triangles — no whole row or column is ever

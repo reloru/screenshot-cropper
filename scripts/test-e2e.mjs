@@ -849,6 +849,137 @@ try {
     : bad(`skipped-file message: ${JSON.stringify(skipped)}`);
   await page.click("#reset");
 
+  // --- Medium findings (audit F6, F7, F9) -----------------------------------
+  const small = (name, top) => ({
+    name,
+    mimeType: "image/png",
+    buffer: encodePng(makeImage({ width: 200, height: 300, top })),
+  });
+
+  // F9: Start over while "Add more" is still measuring has to stay on the picker.
+  await page.setInputFiles("#file", [small("first.png", 20), small("second.png", 30)]);
+  await page.waitForSelector("#batch:not([hidden])", { timeout: 60_000 });
+  await saveReady();
+  await cdp.send("Emulation.setCPUThrottlingRate", { rate: 4 });
+  await page.setInputFiles(
+    "#file",
+    ["third.png", "fourth.png", "fifth.png"].map((name) => ({
+      name,
+      mimeType: "image/png",
+      buffer: encodePng(makeImage({ width: 1500, height: 2500, top: 100 })),
+    })),
+  );
+  await page.waitForSelector("#progress:not([hidden])");
+  await page.click("#reset");
+  await cdp.send("Emulation.setCPUThrottlingRate", { rate: 1 });
+  let leaked = null;
+  const leakDeadline = Date.now() + 8000;
+  while (!leaked && Date.now() < leakDeadline) {
+    const s = await page.evaluate(() => ({
+      batch: !document.getElementById("batch").hidden,
+      work: !document.getElementById("work").hidden,
+      output: !document.getElementById("output").hidden,
+    }));
+    if (s.batch || s.work || s.output) leaked = s;
+    else await sleep(250);
+  }
+  !leaked && (await page.isVisible("#pick"))
+    ? ok("Start over during Add more stays on the picker once the files finish measuring")
+    : bad(`after Start over during Add more: ${JSON.stringify(leaked)}`);
+
+  // F7: a mode switch made in one image's editor leaves another image's
+  // hand-set crop alone, and tapping the selected mode resets an edited image.
+  await page.setInputFiles("#file", [small("edited.png", 20), small("other.png", 30)]);
+  await page.waitForSelector("#batch:not([hidden])", { timeout: 60_000 });
+  await saveReady();
+  const firstRow = () => page.textContent(".batch-row:nth-child(1) .batch-dims");
+  const backToList = async () => {
+    await page.click("#back");
+    await page.waitForSelector("#batch:not([hidden])");
+    await page.waitForSelector("#progress[hidden]", { state: "attached", timeout: 20_000 });
+    await sleep(300);
+  };
+  await page.click(".batch-row:nth-child(1) .batch-tune");
+  await page.waitForSelector("#work:not([hidden])");
+  await page.fill("#px-top", "7");
+  await page.fill("#px-left", "15");
+  await backToList();
+  const editedRow = await firstRow();
+  editedRow.includes("185×293") && editedRow.includes("your crop")
+    ? ok(`a hand-set crop is marked in the list ("${editedRow}")`)
+    : bad(`row after editing: "${editedRow}"`);
+  await page.click(".batch-row:nth-child(2) .batch-tune");
+  await page.waitForSelector("#work:not([hidden])");
+  const modeBefore = await page.getAttribute('#work [data-mode][aria-checked="true"]', "data-mode");
+  const elsewhere = modeBefore === "chrome" ? "void" : "chrome";
+  await page.click(`#work [data-mode="${elsewhere}"]`);
+  await page.click(`#work [data-mode="${modeBefore}"]`);
+  await backToList();
+  const keptRow = await firstRow();
+  keptRow.includes("185×293")
+    ? ok("switching mode while editing another image keeps a hand-set crop")
+    : bad(`hand-set crop after a mode switch elsewhere: "${keptRow}"`);
+  await page.click(".batch-row:nth-child(1) .batch-tune");
+  await page.waitForSelector("#work:not([hidden])");
+  await page.click(`#work [data-mode="${modeBefore}"]`);
+  eq(await page.inputValue("#px-top"), "20", "tapping the selected mode puts an edited image back on its detected crop");
+  await page.click("#reset");
+
+  // F6: Safari cannot encode WebP. Two simulations, each changing only what
+  // Safari changes: (a) canvas.toBlob("image/webp") silently returns PNG, so
+  // the file must be named for the PNG it is; (b) the encoder is missing
+  // outright (toDataURL probe too), so Auto must choose JPEG for a WebP photo.
+  const webpCase = async (label, patchProbe) => {
+    const ctx = await browser.newContext({ acceptDownloads: true });
+    await ctx.addInitScript((probe) => {
+      const toBlob = HTMLCanvasElement.prototype.toBlob;
+      HTMLCanvasElement.prototype.toBlob = function (cb, type, q) {
+        return toBlob.call(this, cb, type === "image/webp" ? "image/png" : type, q);
+      };
+      if (probe) {
+        const toDataURL = HTMLCanvasElement.prototype.toDataURL;
+        HTMLCanvasElement.prototype.toDataURL = function (type, q) {
+          return toDataURL.call(this, type === "image/webp" ? "image/png" : type, q);
+        };
+      }
+    }, patchProbe);
+    const p2 = await ctx.newPage();
+    p2.on("pageerror", (e) => pageErrors.push(`[${label}] ${e}`));
+    await p2.goto(BASE + "/", { waitUntil: "load" });
+    await p2.evaluate(async () => {
+      const c = new OffscreenCanvas(300, 400);
+      const g = c.getContext("2d");
+      g.fillStyle = "#000";
+      g.fillRect(0, 0, 300, 400);
+      g.fillStyle = "#c8283c";
+      g.fillRect(0, 60, 300, 280);
+      const blob = await c.convertToBlob({ type: "image/webp", quality: 0.9 });
+      const dt = new DataTransfer();
+      dt.items.add(new File([blob], "photo.webp", { type: "image/webp" }));
+      const input = document.getElementById("file");
+      input.files = dt.files;
+      input.dispatchEvent(new Event("change"));
+    });
+    await p2.waitForSelector("#work:not([hidden])", { timeout: 20_000 });
+    await p2.waitForFunction(() => !document.getElementById("save").disabled, null, { timeout: 20_000 });
+    const note = await p2.textContent("#format-note");
+    const [download] = await Promise.all([p2.waitForEvent("download"), p2.click("#save")]);
+    const path = join(profile, `webp-${label}-${download.suggestedFilename()}`);
+    await download.saveAs(path);
+    const magic = readFileSync(path).subarray(0, 4).toString("hex");
+    const format = magic === "89504e47" ? "png" : magic.startsWith("ffd8") ? "jpg" : magic === "52494646" ? "webp" : magic;
+    await ctx.close();
+    return { name: download.suggestedFilename(), format, note };
+  };
+  const silent = await webpCase("silent-png", false);
+  silent.name.endsWith(`.${silent.format}`)
+    ? ok(`a WebP the encoder quietly turns into PNG is named for what it is (${silent.name})`)
+    : bad(`name ${silent.name} on ${silent.format} bytes`);
+  const missing = await webpCase("no-webp", true);
+  missing.name === "photo-cropped.jpg" && missing.format === "jpg" && missing.note.includes("JPEG")
+    ? ok("without a WebP encoder, Auto saves a WebP photo as JPEG and says so")
+    : bad(`no WebP encoder: ${JSON.stringify(missing)}`);
+
   if (pageErrors.length) {
     bad(`page logged errors: ${pageErrors.join(" | ")}`);
   } else {

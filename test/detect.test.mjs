@@ -1309,3 +1309,35 @@ test("bright letterbox bars are kept whichever run of the plateau holds the maxi
   assert.equal(r.top, 150, `top=${r.top}`);
   assert.equal(r.bottom, 150, `bottom=${r.bottom}`);
 });
+
+test("strictness refines the edges in Interface + edges, never which picture it keeps", () => {
+  // Audit F5. The strictness control used to reach detectChrome() as its own
+  // per-pixel tolerance, so Exact (0) and Loose (32) changed the interface
+  // stage: Loose cropped a real YouTube screenshot to its "Up next" banner. A
+  // band with a little speckle in its background is enough to show it: one
+  // pixel in 40 is a unit off, in the same histogram bin, so at a per-pixel
+  // tolerance of 0 no pixel matches the line's mean colour and Exact used to
+  // lose the interface entirely.
+  const speckled = (x, y, width) => {
+    const px = chromeBand(UI_BG, UI_INK, 12)(x, y, width);
+    if (px !== UI_BG) return px;
+    return x % 40 === 0 ? [13, 15, 20, 255] : UI_BG;
+  };
+  const img = screen(800, [
+    [200, speckled],
+    [600, picture()],
+    [200, speckled],
+  ]);
+  const base = detectChrome(img);
+  assert.equal(base.top, 200, `interface top=${base.top}`);
+  assert.equal(base.bottom, 200, `interface bottom=${base.bottom}`);
+  for (const tolerance of [0, 12, 32]) {
+    const r = detectChromeThenEdges(img, { tolerance });
+    for (const side of ["top", "bottom", "left", "right"]) {
+      assert.ok(
+        r[side] >= base[side] && r[side] <= base[side] + 12,
+        `${side} at strictness ${tolerance}: ${r[side]}, interface alone ${base[side]}`,
+      );
+    }
+  }
+});

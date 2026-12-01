@@ -1197,20 +1197,29 @@ export function chromeRows(image, options = {}) {
  *
  * @param {{data: Uint8ClampedArray|Uint8Array, width: number, height: number}} image
  * @param {Partial<typeof CHROME_DEFAULTS> & {tolerance?: number}} [options]
+ *        `tolerance` is the strictness control and goes to the edge pass ONLY.
+ *        The other keys go to detectChrome().
  */
 const EDGE_CAP = 0.005;
 
 export function detectChromeThenEdges(image, options = {}) {
-  const chrome = detectChrome(image, options);
+  // `tolerance` means two different things to the two detectors: the void
+  // scan's strictness, and detectChrome()'s own per-pixel tolerance of 10.
+  // Passing it through used to let Exact/Normal/Loose (0/12/32) change which
+  // picture the interface stage chose — Loose cropped a YouTube screenshot to
+  // the "Up next" banner instead of the video. The interface stage keeps its
+  // own default; strictness refines the edges and nothing else.
+  const { tolerance, ...chromeOptions } = options;
+  const chrome = detectChrome(image, chromeOptions);
   const rect = chrome.crop;
   // Nothing found, nothing to refine — and refining a crop that is the whole
   // image would just BE the void scan, which is the other mode.
   if (!chrome.hasVoid || rect.width < 4 || rect.height < 4) return chrome;
 
   const edges =
-    options.tolerance == null
+    tolerance == null
       ? detectVoidsAuto(image, { window: rect })
-      : detectVoids(image, { ...options, window: rect });
+      : detectVoids(image, { tolerance, window: rect });
 
   const cap = (axis) => Math.max(12, Math.round(axis * EDGE_CAP));
   const add = (side) =>
